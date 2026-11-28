@@ -1,0 +1,101 @@
+/* Orattrrr web: what a phone needs that the Mac does not. Loaded after the Mac page's own script, so it can use its names. */
+(() => {
+"use strict";
+const WEB = window.ORATTRRR_WEB;
+
+// the reader's own look, at once, without waiting for the reading engine
+Object.assign(S, WEB.savedSettings()); applyTheme(); applyTextSize(); applyContrast();
+
+// ------------------------------------------------------------------ Cloud only: parts for later versions step aside
+const LATER = ["overviewBtn", "saveAudio", "proofread", "refine", "untidy", "seePage"];
+for (let i = MORE.length - 1; i >= 0; i--) if (LATER.includes(MORE[i][0])) MORE.splice(i, 1);
+MORE_SW.length = 0;
+
+// ------------------------------------------------------------------ the key
+WEB.openKey = () => {
+  document.querySelectorAll(".scrim.open").forEach((s) => s.classList.remove("open"));
+  npClose();
+  if (!$("settings").open) $("openSettings").click();
+  setTimeout(() => $("keySection").scrollIntoView({ block: "start", behavior: "smooth" }), 60);
+};
+WEB.onNeedKey = () => { WEB.openKey(); paintFoot(); };
+$("webKey").onclick = WEB.openKey;
+$("forgetKey").onclick = async () => {
+  stop();
+  try { await post("/api/key-forget", {}); audioCache.clear(); $("key").value = ""; await refreshState(); } catch (e) { $("keyState").textContent = e.message; }
+  paintFoot();
+};
+$("saveKey").addEventListener("click", () => setTimeout(paintFoot, 900));
+$("siteOrigin").textContent = location.origin + "/*";
+function paintFoot() { $("webKey").textContent = WEB.hasKey() ? "Your Google key is saved" : "Add your Google key"; }
+paintFoot();
+WEB.onEngine = () => {
+  if (WEB.engine === "failed") heroFail("The reading engine could not start. Check your connection and reload the page.");
+  paintFoot();
+};
+if (WEB.testVoice) { $("testBar").classList.remove("hidden"); }
+
+// ------------------------------------------------------------------ iPhone: sound may only start from a touch
+// Every player is started once, silently, during the first touch; after that each may be started by the app itself,
+// which the signature needs, because it begins after the voice has been fetched.
+const QUIET = "data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQIAAAAAAA==";
+const woken = new Set();
+function wake() {
+  const all = [player, sampler, ...Object.values(SIG.els), ...music.el];
+  for (const a of all) {
+    if (woken.has(a) || !a.paused) continue;
+    woken.add(a);
+    const blank = !a.getAttribute("src");
+    if (blank) a.src = QUIET;
+    a.muted = true;
+    const p = a.play();
+    const done = () => { if (a.muted) { a.pause(); a.muted = false; try { a.currentTime = 0; } catch (e) {} } };
+    if (p) p.then(done).catch(() => { woken.delete(a); a.muted = false; });
+  }
+}
+["touchend", "pointerup", "keydown", "click"].forEach((t) => document.addEventListener(t, wake, { capture: true, passive: true }));
+
+// ------------------------------------------------------------------ lock screen and headphone buttons; the screen stays on
+let lock = null;
+async function holdScreen(on) {
+  try {
+    if (on && !lock && navigator.wakeLock && !document.hidden) { lock = await navigator.wakeLock.request("screen"); lock.addEventListener("release", () => { lock = null; }); }
+    else if (!on && lock) { const l = lock; lock = null; await l.release(); }
+  } catch (e) {}
+}
+function mediaInfo() {
+  if (!("mediaSession" in navigator) || !doc) return;
+  const unit = qpos >= 0 ? flat[queue[qpos]] : null, art = unit && unit.article != null && doc.articles ? doc.articles[unit.article] : null;
+  const title = clean(art ? art.title : doc.title) || "Orattrrr";
+  if (navigator.mediaSession.metadata && navigator.mediaSession.metadata.title === title) return;
+  navigator.mediaSession.metadata = new MediaMetadata({ title, artist: "Orattrrr", artwork: [{ src: "icons/icon-512.png", sizes: "512x512", type: "image/png" }] });
+}
+if ("mediaSession" in navigator) {
+  const on = (a, fn) => { try { navigator.mediaSession.setActionHandler(a, fn); } catch (e) {} };
+  on("play", () => { if (!playing) toggle(); });
+  on("pause", () => { if (playing) pausePlayback("Paused."); });
+  on("previoustrack", () => step(-1));
+  on("nexttrack", () => step(1));
+}
+player.addEventListener("playing", mediaInfo);
+new MutationObserver(() => {
+  const speaking = body.classList.contains("speaking");
+  holdScreen(speaking);
+  if ("mediaSession" in navigator) navigator.mediaSession.playbackState = speaking ? "playing" : "paused";
+}).observe(body, { attributes: true, attributeFilter: ["class"] });
+document.addEventListener("visibilitychange", () => { if (!document.hidden && body.classList.contains("speaking")) holdScreen(true); });
+
+// ------------------------------------------------------------------ installing, and working again without a connection
+const installed = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+const apple = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+let offer = null;
+addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); offer = e; $("installBtn").classList.remove("hidden"); });
+addEventListener("appinstalled", () => { $("installBtn").classList.add("hidden"); });
+if (apple && !installed) $("installBtn").classList.remove("hidden");
+$("installBtn").onclick = async () => {
+  if (offer) { offer.prompt(); try { await offer.userChoice; } catch (e) {} offer = null; return; }
+  $("installHelp").classList.toggle("hidden");
+};
+if ("serviceWorker" in navigator && !new URLSearchParams(location.search).has("nosw")) navigator.serviceWorker.register("sw.js").catch(() => {});
+fitHero();
+})();

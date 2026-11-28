@@ -1,0 +1,53 @@
+{
+ "open": {
+  "dur": 5.3,
+  "voiceAt": 1.95,
+  "handoff": 4.3,
+  "onsets": [
+   0.4,
+   0.9,
+   1.4,
+   2.86,
+   3.18,
+   3.5
+  ],
+  "loud_dbfs": -20.6,
+  "peak_dbfs": -5.9,
+  "end_db": -97.6
+ },
+ "close": {
+  "dur": 5.5,
+  "voiceAt": 3.05,
+  "handoff": null,
+  "onsets": [
+   0.4,
+   0.72,
+   1.04,
+   1.52,
+   2.02,
+   2.52
+  ],
+  "loud_dbfs": -20.9,
+  "peak_dbfs": -5.7,
+  "end_db": -95.8
+ },
+ "turn": {
+  "dur": 4.4,
+  "voiceAt": null,
+  "handoff": 3.25,
+  "onsets": [
+   0.4,
+   0.72,
+   1.04,
+   1.52,
+   2.02,
+   2.52
+  ],
+  "loud_dbfs": -23.5,
+  "peak_dbfs": -9.2,
+  "end_db": -90.3
+ },
+ "voice": "sulafat-en-gb",
+ "version": 1795871187,
+ "note": "Solo piano (Steinway, GarageBand library) and the word \"Orator.\" (Chirp 3 HD Sulafat, en-GB). Made by ~/Oratrr/design/sonic/piano/compose.py"
+}
