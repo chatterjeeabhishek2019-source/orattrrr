@@ -77,6 +77,28 @@ async function pdfPages(file) {
   return pages;
 }
 
+// ------------------------------------------------------------------ photos: very large ones, and iPhone's HEIC, are made into a JPEG first
+const PHOTO = /\.(jpe?g|png|tiff?|webp|heic|heif)$/i;
+const MAX_SIDE = 4096;
+async function fitPhoto(file) {
+  const heic = /\.hei[cf]$/i.test(file.name || "");
+  let picture;
+  try { picture = await createImageBitmap(file, { imageOrientation: "from-image" }); }
+  catch (e) {
+    if (heic) throw new Error("This browser cannot open HEIC photos. Send the photo as a JPEG instead.");
+    return file;                                       // let the photo reader try it
+  }
+  const scale = Math.min(1, MAX_SIDE / Math.max(picture.width, picture.height));
+  if (scale === 1 && !heic && file.size < 8000000) { picture.close(); return file; }
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(picture.width * scale); canvas.height = Math.round(picture.height * scale);
+  canvas.getContext("2d").drawImage(picture, 0, 0, canvas.width, canvas.height);
+  picture.close();
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.93));
+  if (!blob) throw new Error("This photo is too large for the phone to prepare. Take it again at a smaller size.");
+  return new File([blob], (file.name || "photo").replace(/\.[a-z]+$/i, "") + ".jpg", { type: "image/jpeg" });
+}
+
 // ------------------------------------------------------------------ the stand-in for the server
 async function route(url, init) {
   const method = ((init && init.method) || "GET").toUpperCase();
@@ -89,12 +111,18 @@ async function route(url, init) {
       url = "/api/load-pages"; body = JSON.stringify({ title: body.name.replace(/\.pdf$/i, ""), pages });
     } catch (e) { return json({ error: e.message }, 400); }
   }
+  if (url === "/api/load" && body instanceof Blob && PHOTO.test(body.name || "")) {
+    try {
+      const ready = await fitPhoto(body);
+      if (ready !== body) { headers["X-Filename"] = encodeURIComponent(ready.name); body = ready; }
+    } catch (e) { return json({ error: e.message }, 400); }
+  }
   if (body instanceof Blob) {
     if (body.size > 60000000) return json({ error: "The file is larger than 60 MB." }, 400);
     body = await body.arrayBuffer();
   } else if (typeof body === "string") body = new TextEncoder().encode(body).buffer;
   const reply = await ask(method, url, headers, body);
-  if (reply.status === 400 && (url === "/api/read" || url === "/api/sample"))
+  if (reply.status === 400 && (url === "/api/read" || url === "/api/sample" || url === "/api/load"))
     reply.clone().json().then((j) => { if (j.code === "no_key" && WEB.onNeedKey) WEB.onNeedKey(); }).catch(() => {});
   return reply;
 }

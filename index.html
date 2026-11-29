@@ -7,7 +7,7 @@
 <script>try { if (localStorage.getItem("orattrrr.intro") !== new Date().toDateString() && !matchMedia("(prefers-reduced-motion: reduce)").matches) document.documentElement.classList.add("pre"); } catch (e) {}</script>
 <link rel="icon" href="logo.svg" type="image/svg+xml">
 <meta name="description" content="Orattrrr reads pages aloud in a natural voice. Bring your own Google key.">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; worker-src 'self'; manifest-src 'self'; connect-src 'self' blob: data: https://texttospeech.googleapis.com https://r.jina.ai; img-src 'self' data: blob:; media-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; worker-src 'self'; manifest-src 'self'; connect-src 'self' blob: data: https://texttospeech.googleapis.com https://vision.googleapis.com https://generativelanguage.googleapis.com https://r.jina.ai; img-src 'self' data: blob:; media-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
@@ -775,7 +775,7 @@
 </style>
 <style>
 /* Orattrrr web. Parts that arrive in later stages are kept out of sight (the Mac page's scripts still expect them). */
-#takePhoto, #overviewBtn, #overview, #privacy, #saveAudio, #npSave, #musicWrap, #npMusic, #seePage, #npPage, .seeph,
+#overviewBtn, #overview, #privacy, #saveAudio, #npSave, #musicWrap, #npMusic, #autoProofWrap, #figWrap, #proofOffer,
 #refine, #untidy, #proofread, #discModes, #discHint, .dlang, #npPriv { display: none !important; }
 
 .webfoot { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 2px 26px; width: 100%; }
@@ -788,9 +788,9 @@
 .keysteps a, .keynote a { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
 .keysteps code { overflow-wrap: anywhere; user-select: all; }
 .keynote { color: var(--soft); font-size: 14px; margin: 10px 0 0; }
-@media (max-width: 700px) { #drop .acts { grid-template-columns: 1fr; } }
 .testbar.hidden { display: none; }
-@media (min-width: 701px) { #drop .acts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+/* on a phone, an article's buttons go to a second line instead of stretching the page */
+.arthead { flex-wrap: wrap; row-gap: 10px; }
 </style>
 </head>
 <body>
@@ -827,9 +827,9 @@
     <div id="drop" data-rv style="--d:.72s">
       <div class="acts">
         <button class="act primary" id="takePhoto" type="button"><span class="n">i.</span><span class="t">Photograph a page</span><span class="row"><span class="cap">Camera</span><svg class="i" viewBox="0 0 24 24"><path d="M3.5 8.5h3l1.8-2.5h7.4l1.8 2.5h3v10h-17z"/><circle cx="12" cy="13.2" r="3.4"/></svg></span></button>
-        <label class="act" id="upLabel"><span class="n">i.</span><span class="t">Upload a document</span><span class="row"><span class="cap">PDF · Word · Text</span><svg class="i" viewBox="0 0 24 24"><path d="M12 15.5V4M7.5 8.5 12 4l4.5 4.5M4.5 15v4.5h15V15"/></svg></span>
-          <input id="file" type="file" class="hidden" multiple accept=".pdf,.docx,.odt,.txt,.md,.html,.htm"></label>
-        <button class="act paste-act" id="pasteAct" type="button"><span class="n">ii.</span><span class="t">Paste a link or text</span><span class="row"><span class="cap">One or many</span><svg class="i" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg></span></button>
+        <label class="act" id="upLabel"><span class="n">ii.</span><span class="t">Upload a document</span><span class="row"><span class="cap">PDF · Word · Photo</span><svg class="i" viewBox="0 0 24 24"><path d="M12 15.5V4M7.5 8.5 12 4l4.5 4.5M4.5 15v4.5h15V15"/></svg></span>
+          <input id="file" type="file" class="hidden" multiple accept=".pdf,.docx,.odt,.txt,.md,.html,.htm,.jpg,.jpeg,.png,.webp,.tif,.tiff,.heic,.heif"></label>
+        <button class="act paste-act" id="pasteAct" type="button"><span class="n">iii.</span><span class="t">Paste a link or text</span><span class="row"><span class="cap">One or many</span><svg class="i" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg></span></button>
       </div>
       <form class="paste" id="pasteForm"><textarea id="pasteIn" rows="1" aria-label="Paste one or more links, or text" placeholder="Paste a link, or any text"></textarea><button type="submit" aria-label="Read it"><svg class="i" viewBox="0 0 24 24"><path d="M4 12h15M14 7l5 5-5 5"/></svg></button></form>
       <div class="done" role="status"><span class="spin"></span><span id="busyText">Opening…</span></div>
@@ -1082,14 +1082,22 @@
     <div class="pair"><input id="key" type="password" autocomplete="off" placeholder="Paste your API key" aria-label="Google API key"><button class="btn" id="saveKey">Save key</button></div>
     <ol class="keysteps">
       <li>Open <a href="https://console.cloud.google.com/" target="_blank" rel="noopener noreferrer">Google Cloud</a>, make a project and switch on billing for it.</li>
-      <li>Switch on the <a href="https://console.cloud.google.com/apis/library/texttospeech.googleapis.com" target="_blank" rel="noopener noreferrer">Cloud Text-to-Speech API</a>.</li>
+      <li>Switch on the <a href="https://console.cloud.google.com/apis/library/texttospeech.googleapis.com" target="_blank" rel="noopener noreferrer">Cloud Text-to-Speech API</a> and, for photos, the <a href="https://console.cloud.google.com/apis/library/vision.googleapis.com" target="_blank" rel="noopener noreferrer">Cloud Vision API</a>.</li>
       <li>Under <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener noreferrer">Credentials</a>, create an API key.</li>
-      <li>Limit the key. Websites: <code id="siteOrigin"></code> APIs: Cloud Text-to-Speech only. Then paste it above.</li>
+      <li>Limit the key. Websites: <code id="siteOrigin"></code> APIs: Cloud Text-to-Speech and Cloud Vision only. Then paste it above.</li>
     </ol>
-    <p class="keynote">The key stays in this browser and is sent only to Google. Everything you read aloud goes to Google. Web links are fetched through r.jina.ai, a separate reader service, which sees the address. Google may charge you beyond its free allowance, so watch your <a href="https://cloud.google.com/text-to-speech/pricing" target="_blank" rel="noopener noreferrer">usage and prices</a>.</p>
+    <p class="keynote">The key stays in this browser and is sent only to Google. Everything you read aloud goes to Google, and so does each photo you open, to be read by Cloud Vision. Photos and their text are kept in this browser until you press “Forget these”. Web links are fetched through r.jina.ai, a separate reader service, which sees the address. Google may charge you beyond its free allowance, so watch your <a href="https://cloud.google.com/text-to-speech/pricing" target="_blank" rel="noopener noreferrer">usage and prices</a>.</p>
     <p id="usage" class="soft" style="margin:8px 0 0"></p>
     <div id="quota"></div>
     <div style="margin-top:12px"><button class="btn" id="forgetKey" type="button">Forget my key</button></div>
+  </section>
+
+  <section id="gemSection">
+    <h2>Gemini, for photos (optional)</h2>
+    <p id="gemState" class="soft" style="margin:0 0 8px"></p>
+    <div class="pair"><input id="gemKey" type="password" autocomplete="off" placeholder="Paste your Gemini API key" aria-label="Gemini API key"><button class="btn" id="saveGem" type="button">Save key</button></div>
+    <p class="keynote">With a Gemini key, Gemini looks at each photographed page and sorts Google's lines into articles (it sends back line numbers only: every word you hear is as Google read it), and reads every amount of money a second time. An amount is read aloud only when both agree; otherwise its article is held back for you to check. Without a key, Orattrrr's own rules sort the page. Get a key at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a>. On Gemini's free tier, Google may use what you send to improve its products.</p>
+    <div style="margin-top:12px"><button class="btn" id="forgetGem" type="button">Forget my Gemini key</button></div>
   </section>
 
   <section>
@@ -1106,6 +1114,7 @@
 
 <div class="testbar hidden" id="testBar">Test voice: nothing is sent to Google</div>
 <script src="webapi.js"></script>
+<script src="capture.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
 const player = $("player");
@@ -1191,7 +1200,7 @@ $("gMale").onclick = () => setGender("male");
 // ---------------------------------------------------------------- setup + settings
 async function refreshState(first) {
   const s = await (await fetch("/api/state")).json();
-  $("usage").textContent = "This browser stops at " + s.guard.toLocaleString("en-IN") + " characters a month. It cannot see what your key does elsewhere.";
+  $("usage").textContent = "This browser stops at " + s.guard.toLocaleString("en-IN") + " characters and " + s.photoLimit + " photos a month (" + s.photosThisMonth + " photos so far). It cannot see what your key does elsewhere.";
   const left = Math.max(0, s.guard - s.used);
   $("quota").innerHTML = "Google voice: <b>" + left.toLocaleString("en-IN") + "</b> characters left this month (" +
     s.used.toLocaleString("en-IN") + " of " + s.guard.toLocaleString("en-IN") + " used)";
@@ -1388,7 +1397,7 @@ renderRecent(); setInterval(renderRecent, 60000);
 
 // ---------------------------------------------------------------- loading
 let pendingKind = "file", currentId = null;
-const IMG = /\.(png|jpe?g|tiff?|heic)$/i;
+const IMG = /\.(png|jpe?g|tiff?|heic|heif|webp)$/i;
 async function loaded(promise, kind) {
   pendingKind = kind || "file";
   stop(); say("Opening the document…"); heroBusy("Opening the document…");
@@ -1654,7 +1663,7 @@ function heldBanner() {
     fix.type = "button"; fix.onclick = () => { const c = document.querySelector(".gapchip"); if (c) { c.scrollIntoView({ behavior: "smooth", block: "center" }); c.click(); } };
     row.appendChild(fix);
   }
-  const canProof = (doc.photo && !doc.proofread) || (doc.parts || []).some((x) => x.photo && !x.proofread);
+  const canProof = false;
   if (canProof) {
     const pf = el("button", "btn" + (row.children.length ? "" : " primary"), "Check it against the photo (Cloud)");
     pf.type = "button"; pf.title = "Claude re-reads each column from your photo. Parts of the photo go to Anthropic."; pf.onclick = () => runProofread();
@@ -1701,7 +1710,7 @@ async function openGap(pi, si, k) {
   $("gapValue").value = ""; $("gapPic").textContent = "Loading the photo… the first time this takes about 15 seconds.";
   $("gapDialog").showModal(); $("gapValue").focus();
   const keys = photoKeys();
-  if (!keys.length) { $("gapPic").textContent = "The photo is no longer kept on this Mac. Type the value from your own copy of the page, or upload a better photo."; return; }
+  if (!keys.length) { $("gapPic").textContent = "The photo is no longer kept in this browser. Type the value from your own copy of the page, or upload a better photo."; return; }
   let near = before.trim();
   if (near.split(/\s+/).length < 3 && si > 0) near = (doc.paras[pi].sentences[si - 1] + " " + near).trim();
   try {
@@ -1877,7 +1886,6 @@ document.querySelectorAll("input[name=privacy]").forEach((radio) => {
     if (privacy === "cloud") say("Ready. The words you open go to Google to be spoken.");
     else say({ private: "Private: nothing will leave this Mac.", masked: "Masked: names, numbers, codes, dates, e-mail addresses and links stay on this Mac. Addresses are spelled out.", cloud: "Cloud: the full text will go to the Google voice." }[privacy] + " Pick what to read.");
     // A photographed page is proofread as soon as Cloud is chosen, unless that has been switched off.
-    if (privacy === "cloud" && doc.photo && !doc.proofread && !doc.proofTried && !doc.fixed && $("proofreadAuto").checked) runProofread();
     showLanguage();                                    // after the proofread has started, so that it is waited for
     if (dropped) say(dropped + " needs Cloud mode, so the text is shown as printed.", true);
   };
@@ -2445,6 +2453,7 @@ async function playCurrent() {
     await musicBefore(flat[queue[qpos]], mine);
     if (mine !== token || !playing) return;
     const want = pendingSeek; pendingSeek = 0;
+    sigFade();                                     // the reading never starts over the signature (normally already silent)
     player.src = url; playerUnit = queue[qpos]; applyRate();
     if (want) player.currentTime = want;
     await player.play();
@@ -2636,8 +2645,9 @@ $("musicVol").oninput = () => {
 };
 
 // ---------------------------------------------------------------- the signature: solo piano and "Orator." around each article
-// Three sounds made in design/sonic/piano (compose.py): "open" before an article's first sentence (the reading may begin
-// as its last chord fades, at "handoff"), "close" after the last article, and "turn" between two articles. They play at
+// Three sounds made in design/sonic/piano (compose.py), about 3 s each since 29 Nov: "open" before an article's first
+// sentence (the reading begins only once it has ended), "close" after the last article, and "turn" between two articles
+// (the next "open" begins as the turn fades, at its "handoff"). They play at
 // their own speed whatever the reading pace, and only when listening flows into or out of an article, never on a jump.
 const SIG = Object.freeze({ on: true, els: {}, state: { meta: null, ready: null }, get meta() { return this.state.meta; } });
 let sigAllowed = false;
@@ -2672,10 +2682,11 @@ function sigPlay(kind, mine) {                   // resolves true when the readi
     }, 40);
   });
 }
-function sigFade() {
+function sigFade() {                             // a quick fade, then stopped: by count, since an iPhone ignores volume changes
   Object.values(SIG.els).forEach((a) => {
     if (a.paused) return;
-    clearInterval(a._t); a._t = setInterval(() => { const v = a.volume - 0.07; if (v <= 0) { clearInterval(a._t); a.pause(); a.volume = 1; } else a.volume = v; }, 30);
+    clearInterval(a._t); let n = 0;
+    a._t = setInterval(() => { const v = a.volume - 0.07; if (v <= 0 || ++n >= 15) { clearInterval(a._t); a.pause(); a.volume = 1; } else a.volume = v; }, 30);
   });
 }
 function sigRipple(onsets) {
@@ -2915,8 +2926,12 @@ function svShowPage(k, focus) {
       if (b && b.w * b.h < 0.6) setTimeout(() => svFitBox(b, 0.04, true), reduceMotion ? 0 : 350);
     }
   };
-  img.onerror = () => { msg.className = "svmsg on"; msg.textContent = "The photo is no longer kept on this Mac. Photos stay until you press “Forget these”, and only the last twelve are kept."; };
-  img.src = "/api/photo?name=" + encodeURIComponent(sp.photo) + "&w=" + (innerWidth <= 720 ? 2200 : 3000);
+  img.onerror = () => { msg.className = "svmsg on"; msg.textContent = "The photo is no longer kept in this browser. Photos stay until you press “Forget these”, and only the last twelve are kept."; };
+  const want = SV.want = (SV.want || 0) + 1;
+  fetch("/api/photo?name=" + encodeURIComponent(sp.photo) + "&w=" + (innerWidth <= 720 ? 2200 : 3000))
+    .then((r) => { if (!r.ok) throw 0; return r.blob(); })
+    .then((b) => { if (want !== SV.want) return; if (SV.url) URL.revokeObjectURL(SV.url); SV.url = URL.createObjectURL(b); img.src = SV.url; })
+    .catch(() => { if (want === SV.want) img.onerror(); });
 }
 // opts.side: beside the text (a docked panel; the top half on a phone) that follows the reading line as you scroll.
 // opts.article: open on that article. Without opts: full screen, following the sentence being read.

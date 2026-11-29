@@ -1,53 +1,53 @@
 {
  "open": {
-  "dur": 5.3,
-  "voiceAt": 1.95,
-  "handoff": 4.3,
-  "onsets": [
-   0.4,
-   0.9,
-   1.4,
-   2.86,
-   3.18,
-   3.5
-  ],
-  "loud_dbfs": -20.6,
-  "peak_dbfs": -5.9,
-  "end_db": -97.6
- },
- "close": {
-  "dur": 5.5,
-  "voiceAt": 3.05,
+  "dur": 3.05,
+  "voiceAt": 0.95,
   "handoff": null,
   "onsets": [
+   0.15,
    0.4,
-   0.72,
-   1.04,
-   1.52,
-   2.02,
-   2.52
+   0.65,
+   1.72,
+   1.9,
+   2.08
   ],
-  "loud_dbfs": -20.9,
-  "peak_dbfs": -5.7,
-  "end_db": -95.8
+  "loud_dbfs": -20.2,
+  "peak_dbfs": -5.3,
+  "end_db": -80.4
+ },
+ "close": {
+  "dur": 3.1,
+  "voiceAt": 1.62,
+  "handoff": null,
+  "onsets": [
+   0.2,
+   0.38,
+   0.56,
+   0.86,
+   1.12,
+   1.38
+  ],
+  "loud_dbfs": -20.6,
+  "peak_dbfs": -5.6,
+  "end_db": -83.4
  },
  "turn": {
-  "dur": 4.4,
+  "dur": 2.05,
   "voiceAt": null,
-  "handoff": 3.25,
+  "handoff": 1.45,
   "onsets": [
-   0.4,
-   0.72,
-   1.04,
-   1.52,
-   2.02,
-   2.52
+   0.18,
+   0.34,
+   0.5,
+   0.78,
+   1.0,
+   1.22
   ],
   "loud_dbfs": -23.5,
-  "peak_dbfs": -9.2,
-  "end_db": -90.3
+  "peak_dbfs": -9.6,
+  "end_db": -71.1
  },
  "voice": "sulafat-en-gb",
- "version": 1795871187,
- "note": "Solo piano (Steinway, GarageBand library) and the word \"Orator.\" (Chirp 3 HD Sulafat, en-GB). Made by ~/Oratrr/design/sonic/piano/compose.py"
+ "version": 1795930487,
+ "note": "Solo piano (Steinway, GarageBand library) and the word \"Orator.\" (Chirp 3 HD Sulafat, en-GB). Short version (29 Nov 2026): about 3 s, the reading starts only once it has ended. Made by ~/Oratrr/design/sonic/piano/compose.py"
 }

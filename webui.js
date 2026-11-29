@@ -7,7 +7,7 @@ const WEB = window.ORATTRRR_WEB;
 Object.assign(S, WEB.savedSettings()); applyTheme(); applyTextSize(); applyContrast();
 
 // ------------------------------------------------------------------ Cloud only: parts for later versions step aside
-const LATER = ["overviewBtn", "saveAudio", "proofread", "refine", "untidy", "seePage"];
+const LATER = ["overviewBtn", "saveAudio", "proofread", "refine", "untidy"];
 for (let i = MORE.length - 1; i >= 0; i--) if (LATER.includes(MORE[i][0])) MORE.splice(i, 1);
 MORE_SW.length = 0;
 
@@ -28,6 +28,26 @@ $("forgetKey").onclick = async () => {
 $("saveKey").addEventListener("click", () => setTimeout(paintFoot, 900));
 $("siteOrigin").textContent = location.origin + "/*";
 function paintFoot() { $("webKey").textContent = WEB.hasKey() ? "Your Google key is saved" : "Add your Google key"; }
+
+// ------------------------------------------------------------------ the Gemini key (optional): sorts photographed pages, checks amounts
+async function paintGem() {
+  try {
+    const s = await (await fetch("/api/state")).json();
+    $("gemState").textContent = s.hasGemini ? "A Gemini key is saved in this browser. Photos are sorted by Gemini." : "No Gemini key: photographed pages are sorted by Orattrrr's own rules.";
+    $("forgetGem").disabled = !s.hasGemini;
+  } catch (e) {}
+}
+$("saveGem").onclick = async () => {
+  const key = $("gemKey").value.trim();
+  if (!key) return;
+  try { await post("/api/gemini-key", { key }); $("gemKey").value = ""; } catch (e) { $("gemState").textContent = e.message; return; }
+  paintGem();
+};
+$("forgetGem").onclick = async () => {
+  try { await post("/api/gemini-forget", {}); } catch (e) {}
+  paintGem();
+};
+$("openSettings").addEventListener("click", () => setTimeout(paintGem, 300));
 paintFoot();
 WEB.onEngine = () => {
   if (WEB.engine === "failed") heroFail("The reading engine could not start. Check your connection and reload the page.");

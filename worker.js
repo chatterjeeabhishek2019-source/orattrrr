@@ -3,7 +3,7 @@
 "use strict";
 importScripts("vendor/pyodide/pyodide.js");
 
-let py = null, core = null, lastState = "", syncTimer = null;
+let py = null, core = null, lastState = "", syncTimer = null, kit = null;
 let started;
 const ready = new Promise((resolve, reject) => { started = { resolve, reject }; });
 ready.catch(() => {});
@@ -20,12 +20,30 @@ async function boot(msg) {
     py.FS.writeFile(f === "words" ? "/usr/share/dict/words" : "/app/" + f, new Uint8Array(await r.arrayBuffer()));
   }));
   // saved voice clips stay in this browser, so hearing a page again asks Google for nothing (the test voice's are never kept)
-  if (!msg.testVoice) try { py.FS.mount(py.FS.filesystems.IDBFS, {}, "/app/cache"); await sync(true); } catch (e) {}
+  if (!msg.testVoice) try {
+    py.FS.mkdirTree("/app/photos");
+    py.FS.mount(py.FS.filesystems.IDBFS, {}, "/app/cache"); py.FS.mount(py.FS.filesystems.IDBFS, {}, "/app/photos"); await sync(true);
+  } catch (e) {}
   py.runPython("import sys\nsys.path.insert(0, '/app')");
   core = py.pyimport("webcore");
   if (msg.testVoice) core.TEST_VOICE = true;
   core.restore(msg.state || "{}");
   lastState = core.snapshot();
+}
+
+// The image libraries (15 MB) are fetched only when a photo is first opened or looked at, then kept for next time.
+const PHOTO_NAME = /\.(jpe?g|png|tiff?|webp|heic)$/i;
+function needsKit(msg) {
+  if (msg.path.startsWith("/api/photo") || msg.path === "/api/gap-crop") return true;
+  return msg.path === "/api/load" && PHOTO_NAME.test(decodeURIComponent((msg.headers || {})["X-Filename"] || ""));
+}
+function photoKit() {
+  if (!kit) kit = py.loadPackage(["numpy", "pillow"]).then(() => {
+    const loaded = Object.keys(py.loadedPackages).map((n) => n.toLowerCase());     // Pyodide lists "Pillow"
+    if (!loaded.includes("numpy") || !loaded.includes("pillow")) throw new Error("not loaded: " + loaded.join(", "));
+    core.photo_kit();
+  }).catch((e) => { kit = null; console.error("photo reader:", String((e && e.message) || e)); throw new Error("The photo reader could not be loaded. Check your connection and try again."); });
+  return kit;
 }
 
 function answer(msg) {
@@ -36,7 +54,7 @@ function answer(msg) {
   const state = core.snapshot();
   const changed = state !== lastState; lastState = state;
   self.postMessage({ id: msg.id, status, headers, body, state: changed ? state : null }, [body]);
-  if (msg.path === "/api/read" || msg.path === "/api/forget") {
+  if (msg.path === "/api/read" || msg.path === "/api/forget" || msg.path === "/api/load") {
     clearTimeout(syncTimer); syncTimer = setTimeout(() => sync(false), msg.path === "/api/forget" ? 0 : 2500);
   }
 }
@@ -48,7 +66,7 @@ self.onmessage = async (e) => {
     catch (err) { started.reject(err); self.postMessage({ type: "failed", error: String((err && err.message) || err) }); }
     return;
   }
-  try { await ready; answer(msg); }
+  try { await ready; if (needsKit(msg)) await photoKit(); answer(msg); }
   catch (err) {
     const body = new TextEncoder().encode(JSON.stringify({ error: "The reading engine had a problem: " + String((err && err.message) || err).slice(-300) })).buffer;
     self.postMessage({ id: msg.id, status: 500, headers: { "Content-Type": "application/json" }, body }, [body]);

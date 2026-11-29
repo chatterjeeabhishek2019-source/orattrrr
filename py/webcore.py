@@ -7,11 +7,15 @@ the monthly character guard are the Mac's own code. Only what a browser cannot d
 """
 import array
 import base64
+import datetime
+import hashlib
+import importlib
 import io
 import json
 import math
 import os
 import re
+import shutil
 import sys
 import types
 import wave
@@ -53,7 +57,8 @@ class _SerialPool:
 
 _cf.ThreadPoolExecutor = _SerialPool
 
-# Photographed pages are not in this stage, so the image libraries are not loaded: stand-ins keep the imports working.
+# The image libraries are large, so they are loaded only when a first photo is opened (photo_kit, below). Until then,
+# stand-ins keep the Mac modules' imports working.
 _rules = types.ModuleType("rules")
 _rules.rules = lambda path: []
 sys.modules["rules"] = _rules
@@ -65,13 +70,18 @@ sys.modules["PIL"] = _pil
 sys.modules["numpy"] = types.ModuleType("numpy")
 
 import director  # noqa: E402
+import vision    # noqa: E402
+import arrange   # noqa: E402
+import layout    # noqa: E402
 import extract   # noqa: E402
 import brain     # noqa: E402
 import server    # noqa: E402
 
 HERE = server.HERE
+GEMINI_FILE = os.path.join(HERE, "gemini_key.txt")
 STATE_FILES = {"key": server.KEY_FILE, "settings": server.SETTINGS_FILE, "usage": server.USAGE_FILE,
-               "pronunciations": director.PRON_FILE}
+               "pronunciations": director.PRON_FILE, "photoUse": os.path.join(HERE, "photo_use.json"),
+               "gemini": GEMINI_FILE}
 CACHE_LIMIT = 160 * 1024 * 1024          # saved voice clips kept in this browser; the oldest go first
 JINA = "https://r.jina.ai/"
 
@@ -92,15 +102,27 @@ def with_sensitivity(doc):
     doc = _mac_sensitivity(doc)
     notes = []
     for note in doc["notes"]:
+        note = reword(note)
         if "typed in English letters" in note:
             note = note.split(" With the AI brain on,")[0] + " They are read as English for now, so they will sound wrong."
         note = re.sub(r" They are read only in Cloud mode, because .*$", "", note)
+        notes.append(note)
+    while _arranged:
+        note = _arranged.pop(0)
+        if note.startswith("Gemini sorted"):        # the rules' own "best guess" note no longer applies
+            notes = [n for n in notes if not n.startswith("This looks like a page with several articles")]
         notes.append(note)
     doc["notes"] = notes
     return doc
 
 
 server.with_sensitivity = with_sensitivity
+
+
+def reword(note):
+    note = note.replace("Oratrr Lab", "Orattrrr")
+    return note.replace("read with on-Mac text recognition (English only)", "read by Google's photo reader (English)")
+
 
 # ------------------------------------------------------------------ Google's voice, asked straight from the browser
 
@@ -213,6 +235,278 @@ def _fetch_through_reader(request, timeout=45):
 
 extract.urllib = types.SimpleNamespace(error=_urlerror, request=types.SimpleNamespace(Request=_urlrequest.Request, urlopen=_fetch_through_reader))
 
+# ------------------------------------------------------------------ photographed pages
+# Google Cloud Vision stands where macOS's text reader stands on the Mac; vision.py gives its results the same shape, so
+# the Mac's own layout, hold-back and "See the photo" code run on them.
+
+PHOTOS = os.path.join(HERE, "photos")              # kept in this browser: the pages, their lines and Google's replies
+server.PHOTO_DIR = os.path.join(PHOTOS, "kept")
+REPLIES = os.path.join(PHOTOS, "replies")
+LINES = os.path.join(PHOTOS, "lines")
+USE_FILE = os.path.join(HERE, "photo_use.json")
+PHOTO_LIMIT = 900                                  # Google lists the first 1,000 pages a month as free
+VISION_URL = "https://vision.googleapis.com/v1/images:annotate"
+_turned = []                                       # what was done to the photo just read
+
+
+def photo_kit():
+    """Swap the stand-ins for the real image libraries, once the worker has loaded them."""
+    if getattr(sys.modules.get("PIL"), "__version__", None):
+        return
+    for name in [m for m in list(sys.modules) if m in ("PIL", "numpy", "rules") or m.startswith("PIL.")]:
+        del sys.modules[name]
+    importlib.invalidate_caches()
+    real = importlib.import_module("rules")
+    extract.rules = real
+    extract.layout.ruling = real
+    from PIL import Image, ImageOps
+    server.review.Image, server.review.ImageOps = Image, ImageOps
+
+
+def photo_use():
+    month = datetime.date.today().strftime("%Y-%m")
+    try:
+        with open(USE_FILE, encoding="utf-8") as f:
+            use = json.load(f)
+    except (OSError, ValueError):
+        use = {}
+    return use if use.get("month") == month else {"month": month, "count": 0}
+
+
+def explain_photo(code, msg):
+    low = msg.lower()
+    if "api key not valid" in low:
+        return "Google did not accept this key. Check it in Settings."
+    if "referer" in low or "referrer" in low:
+        return "This key is limited to other websites. In Google Cloud, add this page's address to the key's website list."
+    if "billing" in low:
+        return "Google says billing is not switched on for this key's project. Photos need it. Switch it on in Google Cloud, then try again."
+    if code == 403:
+        return ("This key may not read photos yet. In Google Cloud, switch on the Cloud Vision API for the key's project, "
+                "and if the key is limited to certain APIs, add Cloud Vision to them. Then wait a few minutes.")
+    if code == 429:
+        return "Google's limit for this key was reached. Wait a few minutes and try again."
+    return "Google could not read this photo: %s" % msg[:240]
+
+
+def _stand_in_reply():
+    """Test mode only (a page served from this computer): a reply kept beside the page, instead of asking Google."""
+    from js import XMLHttpRequest
+    x = XMLHttpRequest.new()
+    x.open("GET", "_test/vision.json", False)
+    x.send()
+    if x.status != 200:
+        raise extract.LoadError("Test mode has no stand-in reply for this photo.")
+    LOG.append({"photo": True})
+    return json.loads(x.responseText)
+
+
+def _ask_vision(jpeg):
+    """One picture to Google, once: the same picture asked again is answered from what was kept."""
+    if TEST_VOICE:
+        return _stand_in_reply()
+    kept = os.path.join(REPLIES, hashlib.sha1(jpeg).hexdigest() + ".json")
+    try:
+        with open(kept, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        pass
+    key = server.read_key()
+    if not key:
+        raise extract.LoadError("Add your Google key first. It is in Settings.")
+    use = photo_use()
+    if use["count"] >= PHOTO_LIMIT:
+        raise extract.LoadError("This browser has sent %d photos to Google this month, its limit. It resets next month." % PHOTO_LIMIT)
+    from js import XMLHttpRequest
+    status, text = 0, ""
+    try:
+        x = XMLHttpRequest.new()
+        x.open("POST", VISION_URL, False)
+        x.timeout = 120000
+        x.setRequestHeader("Content-Type", "application/json; charset=utf-8")
+        x.setRequestHeader("X-Goog-Api-Key", key)
+        x.send(json.dumps(vision.request_body(base64.b64encode(jpeg).decode("ascii"))))
+        status, text = x.status, x.responseText
+    except Exception:                              # offline, blocked or timed out
+        status = 0
+    if not status:
+        raise extract.LoadError("Could not reach Google. Check your internet connection.")
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = {}
+    if status != 200:
+        raise extract.LoadError(explain_photo(status, (data.get("error") or {}).get("message") or "HTTP %s" % status))
+    reply = (data.get("responses") or [{}])[0]
+    if reply.get("error"):
+        raise extract.LoadError(explain_photo(reply["error"].get("code") or 0, reply["error"].get("message") or "no reason given"))
+    use["count"] += 1
+    with open(USE_FILE, "w", encoding="utf-8") as f:
+        json.dump(use, f)
+    os.makedirs(REPLIES, exist_ok=True)
+    with open(kept, "w", encoding="utf-8") as f:
+        json.dump({"fullTextAnnotation": reply.get("fullTextAnnotation") or {}}, f)
+    return reply
+
+
+def _read_photo(path):
+    pages, what = vision.read(path, _ask_vision)
+    if not pages[0]["lines"]:
+        raise extract.LoadError("No print could be read in this photo. Take it closer, in good light, with the page flat.")
+    _turned.append(what)
+    _read_photo.lines = pages[0]["lines"]
+    _photo_jpeg.clear()
+    if gemini_key() or TEST_VOICE:
+        from PIL import Image
+        jpeg = arrange.photo_for_gemini(Image.open(path))
+        for l in pages[0]["lines"]:
+            _photo_jpeg[id(l)] = jpeg
+    return pages
+
+
+extract._ocr = _read_photo
+
+# ------------------------------------------------------------------ Gemini sorts a photographed page (arrange.py)
+_arranged = []                                     # notes for the page being loaded: how it was sorted, what was held
+
+
+def gemini_key():
+    try:
+        with open(GEMINI_FILE, encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def explain_gemini(code, msg):
+    low = (msg or "").lower()
+    if code in (400, 401, 403) and ("api key" in low or "permission" in low or "not valid" in low):
+        return "Gemini did not accept your Gemini key (Settings)."
+    if code == 429:
+        return "Gemini's limit for your key was reached; try again in a minute."
+    return "Gemini said: %s" % (msg or "HTTP %s" % code)[:200]
+
+
+def _ask_gemini(body):
+    if TEST_VOICE:
+        from js import XMLHttpRequest
+        x = XMLHttpRequest.new()
+        x.open("GET", "_test/gemini.json", False)
+        x.send()
+        if x.status != 200:
+            raise arrange.ArrangeError("test mode has no stand-in Gemini reply")
+        LOG.append({"gemini": True})
+        return json.loads(x.responseText)
+    kept = os.path.join(REPLIES, "gemini-" + hashlib.sha1(json.dumps(body, sort_keys=True).encode("utf-8")).hexdigest() + ".json")
+    try:
+        with open(kept, encoding="utf-8") as f:       # the same page asked again: Gemini's answer was kept
+            return json.load(f)
+    except (OSError, ValueError):
+        pass
+    from js import XMLHttpRequest
+    status, text = 0, ""
+    for model in arrange.MODELS:                   # busy ("high demand"), too slow or retired: the next one
+        try:
+            x = XMLHttpRequest.new()
+            x.open("POST", arrange.ENDPOINT % model, False)
+            x.timeout = 90000
+            x.setRequestHeader("Content-Type", "application/json; charset=utf-8")
+            x.setRequestHeader("x-goog-api-key", gemini_key())
+            x.send(json.dumps(body, ensure_ascii=False))
+            status, text = x.status, x.responseText
+        except Exception:                          # offline, blocked or timed out
+            status = 0
+        if status == 200 or status not in (0, 404, 500, 503):
+            break
+    if status != 200:
+        if not status:
+            raise arrange.ArrangeError("Gemini could not be reached")
+        try:
+            msg = json.loads(text)["error"]["message"]
+        except Exception:
+            msg = ""
+        raise arrange.ArrangeError(explain_gemini(status, msg))
+    reply = json.loads(text)
+    os.makedirs(REPLIES, exist_ok=True)
+    with open(kept, "w", encoding="utf-8") as f:
+        json.dump(reply, f, ensure_ascii=False)
+    return reply
+
+
+_mac_split = layout.split
+
+
+def split(lines, colour_map=None, rules=None, min_articles=2):
+    """A photographed page with a Gemini key: Gemini sorts Google's lines and checks the amounts. Otherwise, or if
+    Gemini fails, the Mac's rules, as before."""
+    jpeg = next((_photo_jpeg[id(l)] for l in lines[:50] if id(l) in _photo_jpeg), None)
+    if jpeg is not None and (gemini_key() or TEST_VOICE):
+        _photo_jpeg.clear()
+        try:
+            found = arrange.arranged_split(lines, colour_map, base64.b64encode(jpeg).decode("ascii"), _ask_gemini, layout)
+        except arrange.ArrangeError as e:
+            _arranged.append("Gemini could not sort this page (%s), so Orattrrr's own rules did." % str(e).rstrip("."))
+        else:
+            c = found.pop("checked")
+            note = "Gemini sorted this page into articles; every word is as Google read it."
+            if c["confirmed"] + c["restored"] + c["held"]:
+                note += " Amounts read a second time: %d agree" % (c["confirmed"] + c["restored"])
+                note += (", %d held back because Gemini read them differently." % c["held"]) if c["held"] else "."
+            _arranged.append(note)
+            return found
+    return _mac_split(lines, colour_map, rules, min_articles)
+
+
+layout.split = split
+_photo_jpeg = {}                                   # id of each line of the photo just read -> the photo for Gemini
+extract._straighten = lambda path, pages: (pages, "")      # vision.py has already turned the photo, without asking Google again
+
+_mac_keep_photo = server.keep_photo
+
+
+def keep_photo(path, doc):
+    """As on the Mac, and the page's lines are kept beside it, so zooming on a spot never sends the photo again."""
+    what = _turned[-1] if _turned else ""
+    del _turned[:]
+    if what:
+        doc["notes"].insert(0, "This photo was %s, so Orattrrr turned it upright." % what)
+    doc = _mac_keep_photo(path, doc)
+    if doc.get("photo"):
+        os.makedirs(LINES, exist_ok=True)
+        with open(os.path.join(LINES, doc["photo"] + ".json"), "w", encoding="utf-8") as f:
+            json.dump(_read_photo.lines, f)
+        server._OCR_LINES[doc["photo"]] = _read_photo.lines
+        names = set(os.listdir(server.PHOTO_DIR))
+        for f in os.listdir(LINES):                        # lines of photos that have been pushed out
+            if f[:-5] not in names:
+                os.remove(os.path.join(LINES, f))
+        replies = sorted((os.path.join(REPLIES, f) for f in os.listdir(REPLIES)), key=os.path.getmtime, reverse=True) if os.path.isdir(REPLIES) else []
+        for old in replies[server.KEEP_PHOTOS:]:
+            os.remove(old)
+    return doc
+
+
+server.keep_photo = keep_photo
+
+
+def recall_lines(names):
+    for name in names:
+        if name in server._OCR_LINES or not re.fullmatch(r"[0-9a-f]{16}\.[a-z]{3,4}", name or ""):
+            continue
+        try:
+            with open(os.path.join(LINES, name + ".json"), encoding="utf-8") as f:
+                server._OCR_LINES[name] = json.load(f)
+        except (OSError, ValueError):
+            pass
+
+
+def forget_photos():
+    server.clear_photos()
+    server._OCR_LINES.clear()
+    for folder in (REPLIES, LINES):
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 # ------------------------------------------------------------------ files
 
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -274,8 +568,6 @@ def load_file(name, data):
         return extract.load_text(decode(data), title, "file")
     if ext in (".html", ".htm"):
         return html_document(data, title)
-    if ext in server.IMAGE_EXT:
-        raise extract.LoadError("Photographed pages are not in this version of the web app yet.")
     raise extract.LoadError("This kind of file cannot be opened here. Use PDF, Word (.docx), text or a web page.")
 
 
@@ -339,6 +631,12 @@ def _web_routes(method, path, headers, data):
     try:
         if path == "/api/load":
             name = urllib.parse.unquote(headers.get("X-Filename") or "document")
+            if os.path.splitext(name)[1].lower() in server.IMAGE_EXT:
+                if not (server.read_key() or TEST_VOICE):
+                    return _reply(400, {"error": "Add your Google key first (Settings). Google reads the photo.", "code": "no_key"})
+                del _turned[:]
+                del _arranged[:]
+                return None                            # the Mac's own loader, which keeps the photo for "See the photo"
             return _reply(200, server.with_sensitivity(load_file(name, data)))
         if path == "/api/load-pages":
             body = json.loads(data.decode("utf-8"))
@@ -347,6 +645,19 @@ def _web_routes(method, path, headers, data):
         return _reply(400, {"error": str(e)})
     except Exception as e:  # noqa: BLE001
         return _reply(500, {"error": "Could not read this file: %s" % e})
+    if path == "/api/gemini-key":
+        key = (json.loads(data.decode("utf-8") or "{}").get("key") or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_\-]{20,100}", key):
+            return _reply(400, {"error": "That does not look like a Gemini API key."})
+        with open(GEMINI_FILE, "w", encoding="utf-8") as f:
+            f.write(key)
+        return _reply(200, {"ok": True})
+    if path == "/api/gemini-forget":
+        try:
+            os.remove(GEMINI_FILE)
+        except OSError:
+            pass
+        return _reply(200, {"ok": True})
     if path == "/api/key-forget":
         try:
             os.remove(server.KEY_FILE)
@@ -355,6 +666,7 @@ def _web_routes(method, path, headers, data):
         return _reply(200, {"ok": True})
     if path == "/api/forget":
         clear_cache()
+        forget_photos()
         return _reply(200, {"ok": True})
     if path in ("/api/quit", "/api/warm"):
         return _reply(200, {"ok": True})
@@ -364,7 +676,10 @@ def _web_routes(method, path, headers, data):
             return _reply(400, {"error": "The web app reads in Cloud mode only."})
         if not server.read_key():
             return _reply(400, {"error": "Add your Google key first. It is in Settings.", "code": "no_key"})
-    elif path in ("/api/load-url", "/api/load-text", "/api/settings", "/api/key"):
+    elif path in ("/api/load-url", "/api/load-text", "/api/settings", "/api/key", "/api/photo"):
+        return None
+    elif path == "/api/gap-crop":
+        recall_lines(json.loads(data.decode("utf-8") or "{}").get("photos") or [])
         return None
     elif path != "/api/state":
         return _reply(404, {"error": "That is not in this version of the web app yet."})
@@ -396,6 +711,8 @@ def handle(method, full_path, headers_json, body):
             state = json.loads(done[2])
             state["testMode"] = TEST_VOICE
             state["hasKey"] = bool(server.read_key())
+            state["hasGemini"] = bool(gemini_key())
+            state["photosThisMonth"], state["photoLimit"] = photo_use()["count"], PHOTO_LIMIT
             done = _reply(200, state)
     if path == "/api/read":
         prune_cache()

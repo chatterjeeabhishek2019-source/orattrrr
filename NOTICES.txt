@@ -6,6 +6,10 @@ Pyodide 0.26.4 (vendor/pyodide/)
   Source and licence: https://github.com/pyodide/pyodide
   The Python standard library inside python_stdlib.zip is under the Python Software Foundation licence.
 
+NumPy 1.26.4 and Pillow 10.2.0 (vendor/pyodide/*.whl)
+  Used only for photographed pages. Official Pyodide 0.26.4 builds, unmodified. NumPy: BSD 3-clause licence.
+  Pillow: the HPND (MIT-CMU style) licence. Each licence text is inside its .whl file.
+
 PDF.js 3.11.174 (vendor/pdfjs/)
   Mozilla Foundation. Apache License 2.0, unmodified, from the official release (pdfjs-dist).
   Source and licence: https://github.com/mozilla/pdf.js

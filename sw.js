@@ -1,14 +1,15 @@
 /* Orattrrr web: keeps a copy of the app on the phone, so it opens quickly and without a connection.
    Only the app's own files are kept. Calls to Google and to the link reader are never touched. */
 "use strict";
-const CACHE = "orattrrr-9a9b35c5f561";
-const FILES = ["./", "NOTICES.txt", "SCOWL-copyright.txt", "logo.svg", "manifest.webmanifest", "webapi.js", "webui.js", "worker.js", "fonts/BodoniModa-Italic.ttf", "fonts/BodoniModa.ttf", "fonts/Jost.ttf", "fonts/Newsreader-Italic.ttf", "fonts/Newsreader.ttf", "fonts/OFL-bodonimoda.txt", "fonts/OFL-jost.txt", "fonts/OFL-newsreader.txt", "icons/apple-touch-icon.png", "icons/icon-192.png", "icons/icon-512.png", "icons/maskable-512.png", "py/brain.py", "py/decoys.py", "py/director.py", "py/extract.py", "py/files.json", "py/layout.py", "py/regions.py", "py/repair.py", "py/review.py", "py/score.py", "py/server.py", "py/trust.py", "py/webcore.py", "py/words", "signature/close.m4a", "signature/open.m4a", "signature/signature.json", "signature/turn.m4a", "vendor/pdfjs/pdf.min.js", "vendor/pdfjs/pdf.worker.min.js", "vendor/pyodide/pyodide-lock.json", "vendor/pyodide/pyodide.asm.js", "vendor/pyodide/pyodide.asm.wasm", "vendor/pyodide/pyodide.js", "vendor/pyodide/python_stdlib.zip"];
+const CACHE = "orattrrr-6b56b49cd448";
+const PHOTO_KIT = "orattrrr-photo-kit-1";     // the image libraries: fetched when first needed, kept across updates
+const FILES = ["./", "NOTICES.txt", "SCOWL-copyright.txt", "capture.js", "logo.svg", "manifest.webmanifest", "webapi.js", "webui.js", "worker.js", "fonts/BodoniModa-Italic.ttf", "fonts/BodoniModa.ttf", "fonts/Jost.ttf", "fonts/Newsreader-Italic.ttf", "fonts/Newsreader.ttf", "fonts/OFL-bodonimoda.txt", "fonts/OFL-jost.txt", "fonts/OFL-newsreader.txt", "icons/apple-touch-icon.png", "icons/icon-192.png", "icons/icon-512.png", "icons/maskable-512.png", "py/arrange.py", "py/brain.py", "py/decoys.py", "py/director.py", "py/extract.py", "py/files.json", "py/layout.py", "py/regions.py", "py/repair.py", "py/review.py", "py/rules.py", "py/score.py", "py/server.py", "py/trust.py", "py/vision.py", "py/webcore.py", "py/words", "signature/close.m4a", "signature/open.m4a", "signature/signature.json", "signature/turn.m4a", "vendor/pdfjs/pdf.min.js", "vendor/pdfjs/pdf.worker.min.js", "vendor/pyodide/pyodide-lock.json", "vendor/pyodide/pyodide.asm.js", "vendor/pyodide/pyodide.asm.wasm", "vendor/pyodide/pyodide.js", "vendor/pyodide/python_stdlib.zip"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: "reload" })))).then(() => self.skipWaiting()));
 });
 self.addEventListener("activate", (e) => {
-  e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k.startsWith("orattrrr-") && k !== CACHE).map((k) => caches.delete(k))))
+  e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k.startsWith("orattrrr-") && k !== CACHE && k !== PHOTO_KIT).map((k) => caches.delete(k))))
     .then(() => self.clients.claim()));
 });
 
@@ -29,6 +30,16 @@ async function slice(request, response) {
 self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== "GET" || url.origin !== self.location.origin) return;
+  if (url.pathname.endsWith(".whl")) {
+    e.respondWith((async () => {
+      const kit = await caches.open(PHOTO_KIT), kept = await kit.match(e.request);
+      if (kept) return kept;
+      const fresh = await fetch(e.request);
+      if (fresh.ok) await kit.put(e.request, fresh.clone());
+      return fresh;
+    })());
+    return;
+  }
   e.respondWith((async () => {
     const cache = await caches.open(CACHE);
     const page = e.request.mode === "navigate";
