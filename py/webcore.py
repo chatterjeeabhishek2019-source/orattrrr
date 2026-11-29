@@ -390,12 +390,12 @@ def explain_gemini(code, msg):
 _spent = {}                                        # model -> time its free quota ran out: skipped for a while
 
 
-def _post_gemini(data, timeout=60000):
+def _post_gemini(data, timeout=60000, models=None):
     """(status, text) of the first model that answers. A model whose free quota is used up (429), that is busy (503),
     retired (404) or too slow is passed over for the next; one that ran out of quota is skipped for 15 minutes."""
     from js import XMLHttpRequest
     now = server.time.time()
-    order = [m for m in arrange.MODELS if now - _spent.get(m, -1e9) > 900] or list(arrange.MODELS)
+    order = arrange.model_order(models or arrange.MODELS, _spent, now)
     status, text = 0, ""
     for model in order:
         try:
@@ -641,7 +641,7 @@ def clear_cache():
 AI_WAITS = (10.0, 30.0)                            # every model's free limit reached: wait, then try them all again
 
 
-def _gemini_text(parts, system):
+def _gemini_text(parts, system, models=None):
     key = gemini_key()
     if not key:
         raise brain.BrainError("Add your Gemini key in Settings to use this.")
@@ -651,7 +651,7 @@ def _gemini_text(parts, system):
         body["systemInstruction"] = {"parts": [{"text": system}]}
     data = json.dumps(body, ensure_ascii=False)
     for attempt in range(len(AI_WAITS) + 1):
-        status, text = _post_gemini(data)
+        status, text = _post_gemini(data, models=models)
         if status == 200:
             try:
                 reply = json.loads(text)
@@ -679,7 +679,7 @@ def _ask_picture(prompt, image_path, system, model=None, timeout=None):
     with open(image_path, "rb") as f:
         data = base64.b64encode(f.read()).decode("ascii")
     kind = "image/png" if image_path.lower().endswith(".png") else "image/jpeg"
-    return _gemini_text([{"inlineData": {"mimeType": kind, "data": data}}, {"text": prompt}], system)
+    return _gemini_text([{"inlineData": {"mimeType": kind, "data": data}}, {"text": prompt}], system, arrange.COPYING)
 
 
 brain.ask_claude = _ask_text

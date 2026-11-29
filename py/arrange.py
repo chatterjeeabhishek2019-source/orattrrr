@@ -19,6 +19,15 @@ import re
 # about 25 s on 29 Nov 2026, when "gemini-flash-latest" was overloaded and 2.5 Flash closed to new users.
 MODELS = ("gemini-3.5-flash", "gemini-flash-lite-latest", "gemini-flash-latest")   # Lite has its own free quota and is fast
 MODEL = MODELS[0]
+# Re-reading a column of a photo (proofreading) is plain copying: Flash-Lite does it well, in about 3 s, from its own
+# free allowance, which keeps 3.5 Flash's (20 requests a day on 29 Nov 2026) for sorting pages, where judgement counts.
+COPYING = ("gemini-flash-lite-latest", "gemini-3.5-flash", "gemini-flash-latest")
+
+
+def model_order(models, spent, now, rest=900):
+    """The models to try, in order: any whose free quota ran out in the last `rest` seconds left out (all of them, if
+    every one has)."""
+    return [m for m in models if now - spent.get(m, -1e9) > rest] or list(models)
 ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent"
 
 SYSTEM = """You sort the text lines of one photographed newspaper or magazine page into articles. The photo is attached. The lines were recognised from it by another program. Each line has a number "i", its text "t", its position on the page "x" and "y" (0 to 1 from the top-left corner), its width "w" and its type size "s" relative to normal body text (1.0).
