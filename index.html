@@ -1234,6 +1234,8 @@ $("saveLists").onclick = async () => {
   setTimeout(() => { $("listsSaved").textContent = ""; }, 2500);
 };
 $("saveKey").onclick = async () => {
+  // Google's newer keys (with dots) work for Gemini only; the voice and Vision refuse them, and nothing would play.
+  if ($("key").value.trim().includes(".")) { $("keyState").textContent = "That looks like a Gemini key (it has dots in it). The Google voice and photo reader need a Google Cloud API key, which starts with “AIza”. Your saved key was not changed."; return; }
   try { await post("/api/key", { key: $("key").value }); $("key").value = ""; refreshState(); }
   catch (e) { $("keyState").textContent = e.message; }
 };

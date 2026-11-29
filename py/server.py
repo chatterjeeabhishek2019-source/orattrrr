@@ -1753,6 +1753,8 @@ class Handler(BaseHTTPRequestHandler):
             key = (data.get("key") or "").strip()
             if len(key) < 20 or " " in key:
                 return self._send(400, {"error": "That does not look like an API key."})
+            if "." in key:                                  # a Gemini-only key: the voice and Vision refuse it
+                return self._send(400, {"error": "That looks like a Gemini key (it has dots in it). The Google voice and photo reader need a Google Cloud API key, which starts with “AIza”. Your saved key was not changed."})
             save_key(key)
             return self._send(200, {"ok": True})
         if self.path == "/api/settings":
