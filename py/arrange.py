@@ -17,7 +17,7 @@ import re
 
 # Tried in turn: a model may be busy for free users ("high demand"), slow, or retired. 3.5 Flash answered a page in
 # about 25 s on 29 Nov 2026, when "gemini-flash-latest" was overloaded and 2.5 Flash closed to new users.
-MODELS = ("gemini-3.5-flash", "gemini-flash-latest", "gemini-flash-lite-latest")
+MODELS = ("gemini-3.5-flash", "gemini-flash-lite-latest", "gemini-flash-latest")   # Lite has its own free quota and is fast
 MODEL = MODELS[0]
 ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent"
 

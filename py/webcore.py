@@ -387,6 +387,34 @@ def explain_gemini(code, msg):
     return "Gemini said: %s" % (msg or "HTTP %s" % code)[:200]
 
 
+_spent = {}                                        # model -> time its free quota ran out: skipped for a while
+
+
+def _post_gemini(data, timeout=60000):
+    """(status, text) of the first model that answers. A model whose free quota is used up (429), that is busy (503),
+    retired (404) or too slow is passed over for the next; one that ran out of quota is skipped for 15 minutes."""
+    from js import XMLHttpRequest
+    now = server.time.time()
+    order = [m for m in arrange.MODELS if now - _spent.get(m, -1e9) > 900] or list(arrange.MODELS)
+    status, text = 0, ""
+    for model in order:
+        try:
+            x = XMLHttpRequest.new()
+            x.open("POST", arrange.ENDPOINT % model, False)
+            x.timeout = timeout
+            x.setRequestHeader("Content-Type", "application/json; charset=utf-8")
+            x.setRequestHeader("x-goog-api-key", gemini_key())
+            x.send(data)
+            status, text = x.status, x.responseText
+        except Exception:                          # offline, blocked or timed out
+            status = 0
+        if status == 429:
+            _spent[model] = server.time.time()
+        if status == 200 or status not in (0, 404, 429, 500, 503):
+            break
+    return status, text
+
+
 def _ask_gemini(body):
     if TEST_VOICE:
         from js import XMLHttpRequest
@@ -403,21 +431,7 @@ def _ask_gemini(body):
             return json.load(f)
     except (OSError, ValueError):
         pass
-    from js import XMLHttpRequest
-    status, text = 0, ""
-    for model in arrange.MODELS:                   # busy ("high demand"), too slow or retired: the next one
-        try:
-            x = XMLHttpRequest.new()
-            x.open("POST", arrange.ENDPOINT % model, False)
-            x.timeout = 90000
-            x.setRequestHeader("Content-Type", "application/json; charset=utf-8")
-            x.setRequestHeader("x-goog-api-key", gemini_key())
-            x.send(json.dumps(body, ensure_ascii=False))
-            status, text = x.status, x.responseText
-        except Exception:                          # offline, blocked or timed out
-            status = 0
-        if status == 200 or status not in (0, 404, 500, 503):
-            break
+    status, text = _post_gemini(json.dumps(body, ensure_ascii=False), 90000)
     if status != 200:
         if not status:
             raise arrange.ArrangeError("Gemini could not be reached")
@@ -620,6 +634,161 @@ def clear_cache():
         pass
 
 
+# ------------------------------------------------------------------ the AI brain: Gemini, with the visitor's own key
+# The Mac asks Claude through two functions (brain.ask_claude for text, brain.ask_vision for a crop of the photo). Here
+# both go to Gemini, so the Mac's translation and proofreading run unchanged: names, numbers and amounts are still
+# masked or checked by the Mac's rules, and nothing the AI writes is read as a figure.
+AI_WAITS = (10.0, 30.0)                            # every model's free limit reached: wait, then try them all again
+
+
+def _gemini_text(parts, system):
+    key = gemini_key()
+    if not key:
+        raise brain.BrainError("Add your Gemini key in Settings to use this.")
+    body = {"contents": [{"role": "user", "parts": parts}],
+            "generationConfig": {"temperature": 0.2, "thinkingConfig": {"thinkingLevel": "low"}}}
+    if system:
+        body["systemInstruction"] = {"parts": [{"text": system}]}
+    data = json.dumps(body, ensure_ascii=False)
+    for attempt in range(len(AI_WAITS) + 1):
+        status, text = _post_gemini(data)
+        if status == 200:
+            try:
+                reply = json.loads(text)
+                return "".join(p.get("text", "") for p in reply["candidates"][0]["content"]["parts"] if not p.get("thought"))
+            except (KeyError, IndexError, TypeError, ValueError):
+                raise brain.BrainError("Gemini gave no usable answer.")
+        if status == 429 and attempt < len(AI_WAITS):
+            server.time.sleep(AI_WAITS[attempt])
+            continue
+        if not status:
+            raise brain.BrainError("Gemini could not be reached. Check your internet connection.")
+        try:
+            msg = json.loads(text)["error"]["message"]
+        except Exception:
+            msg = ""
+        raise brain.BrainError(explain_gemini(status, msg))
+    raise brain.BrainError("Gemini's free limit for your key was reached. Wait a minute and try again.")
+
+
+def _ask_text(prompt, system=None, model=None):
+    return _gemini_text([{"text": prompt}], system or brain.SYSTEM)
+
+
+def _ask_picture(prompt, image_path, system, model=None, timeout=None):
+    with open(image_path, "rb") as f:
+        data = base64.b64encode(f.read()).decode("ascii")
+    kind = "image/png" if image_path.lower().endswith(".png") else "image/jpeg"
+    return _gemini_text([{"inlineData": {"mimeType": kind, "data": data}}, {"text": prompt}], system)
+
+
+brain.ask_claude = _ask_text
+brain.ask_vision = _ask_picture
+brain.status = lambda: "ready" if gemini_key() else "not_installed"
+# Gemini has already sorted a photographed page into articles (boxed stories included), so the Mac's second sorting
+# pass before proofreading is not needed and would cost a request for every box on the page.
+server.regions.relayout = lambda doc, path, progress=None, find_figures=False: (doc, "")
+
+_AI_WORDS = (("Claude", "Gemini"), ("Anthropic", "Google"), ("the AI brain", "Gemini"), ("The AI brain", "Gemini"),
+             ("this Mac", "this browser"))
+
+
+def _ai_words(obj, key=None):
+    """What the Mac says about Claude, said about Gemini, in messages only (never in the text being read)."""
+    if isinstance(obj, str):
+        if key in ("error", "why", "message", "notes", "note"):
+            for a, b in _AI_WORDS:
+                obj = obj.replace(a, b)
+        return obj
+    if isinstance(obj, list):
+        return [_ai_words(x, key) for x in obj]
+    if isinstance(obj, dict):
+        return {k: (_ai_words(v, k) if k in ("error", "why", "message", "notes", "note", "results", "doc") else v)
+                for k, v in obj.items()}
+    return obj
+
+
+# ------------------------------------------------------------------ background jobs (translation, proofreading)
+# A browser worker cannot start threads. A job the Mac would start in a thread is kept and run as soon as the call that
+# started it has been answered; the worker is busy until it ends. Meanwhile the page's progress questions are answered
+# by the page itself from the progress sent out here (webapi.js), so the progress still shows.
+_DEFERRED = []
+
+
+class _Later:
+    def __init__(self, target=None, args=(), kwargs=None, daemon=None, **_):
+        self.target, self.args, self.kwargs = target, args, kwargs or {}
+
+    def start(self):
+        _DEFERRED.append(self)
+
+
+import threading as _real_threading
+_threading = types.ModuleType("threading")         # the real module (locks, get_ident...) with Thread made "later"
+_threading.__dict__.update({k: v for k, v in _real_threading.__dict__.items() if not k.startswith("__")})
+_threading.Thread = _Later
+server.threading = _threading
+_progress_out = [None]                             # set by worker.js: posts progress to the page
+
+
+def set_progress(fn):
+    _progress_out[0] = fn
+
+
+def _emit(kind, message, done=None, total=None):
+    if _progress_out[0] is not None:
+        try:
+            _progress_out[0](json.dumps({"kind": kind, "message": message, "done": done, "total": total}))
+        except Exception:
+            pass
+
+
+def has_deferred():
+    return bool(_DEFERRED)
+
+
+def run_deferred():
+    while _DEFERRED:
+        job = _DEFERRED.pop(0)
+        try:
+            job.target(*job.args, **job.kwargs)
+        except Exception:                          # the job records its own failure
+            pass
+
+
+_mac_translate_document = server.translate_document
+
+
+def _translate_document(sentences, mode, privacy, report=None, stopped=None):
+    def told(done, total):
+        if report:
+            report(done, total)
+        _emit("translate", ("Translating: %d of %d sentences" % (done, total)) if done else "Reading the whole piece first…", done, total)
+    _emit("translate", "Reading the whole piece first…")
+    try:
+        return _mac_translate_document(sentences, mode, privacy, told, stopped)
+    finally:
+        _emit("translate", None)
+
+
+server.translate_document = _translate_document
+_mac_proofread = server.review.proofread
+
+
+def _proofread(doc, photo_path, progress=lambda message: None):
+    def told(message):
+        progress(message)
+        _emit("proofread", message)
+    _emit("proofread", "Starting…")
+    try:
+        return _mac_proofread(doc, photo_path, told)
+    finally:
+        _emit("proofread", None)
+
+
+server.review.proofread = _proofread
+
+
 # ------------------------------------------------------------------ the bridge
 
 def _reply(code, obj):
@@ -647,7 +816,7 @@ def _web_routes(method, path, headers, data):
         return _reply(500, {"error": "Could not read this file: %s" % e})
     if path == "/api/gemini-key":
         key = (json.loads(data.decode("utf-8") or "{}").get("key") or "").strip()
-        if not re.fullmatch(r"[A-Za-z0-9_\-]{20,100}", key):
+        if not re.fullmatch(r"[A-Za-z0-9_.\-]{20,200}", key):       # Google's newer Gemini keys contain dots
             return _reply(400, {"error": "That does not look like a Gemini API key."})
         with open(GEMINI_FILE, "w", encoding="utf-8") as f:
             f.write(key)
@@ -677,6 +846,11 @@ def _web_routes(method, path, headers, data):
         if not server.read_key():
             return _reply(400, {"error": "Add your Google key first. It is in Settings.", "code": "no_key"})
     elif path in ("/api/load-url", "/api/load-text", "/api/settings", "/api/key", "/api/photo"):
+        return None
+    elif path in ("/api/translate", "/api/translate-status", "/api/translate-cancel", "/api/proofread", "/api/proofread-status"):
+        if path in ("/api/translate", "/api/proofread") and not (gemini_key() or TEST_VOICE):
+            what = "translate" if path == "/api/translate" else "proofread from the photo"
+            return _reply(400, {"error": "Add your Gemini key in Settings to %s." % what, "code": "no_gemini"})
         return None
     elif path == "/api/gap-crop":
         recall_lines(json.loads(data.decode("utf-8") or "{}").get("photos") or [])
@@ -714,6 +888,11 @@ def handle(method, full_path, headers_json, body):
             state["hasGemini"] = bool(gemini_key())
             state["photosThisMonth"], state["photoLimit"] = photo_use()["count"], PHOTO_LIMIT
             done = _reply(200, state)
+    if path.startswith(("/api/translate", "/api/proofread")) and "json" in str(done[1].get("Content-Type", "")):
+        try:
+            done = done[0], done[1], json.dumps(_ai_words(json.loads(done[2])), ensure_ascii=False).encode("utf-8")
+        except ValueError:
+            pass
     if path == "/api/read":
         prune_cache()
     return done[0], json.dumps(done[1]), done[2]

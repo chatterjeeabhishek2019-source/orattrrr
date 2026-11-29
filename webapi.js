@@ -12,12 +12,18 @@ const keep = (s) => { try { localStorage.setItem(STORE, s); } catch (e) {} };
 const WEB = window.ORATTRRR_WEB = { testVoice, onEngine() {}, engine: "starting", engineError: "" };
 
 let worker = null, seq = 0;
+const BUSY = {};                                    // kind ("translate", "proofread") -> its latest progress
 const waiting = new Map();
 function start() {
   if (worker) return worker;
   worker = new Worker("worker.js");
   worker.onmessage = (e) => {
     const m = e.data;
+    if (typeof m === "string") {                    // progress of a translation or proofreading the worker is busy with
+      try { const p = JSON.parse(m); if (p.message) BUSY[p.kind] = p; else delete BUSY[p.kind]; } catch (err) {}
+      return;
+    }
+    if (m.type === "jobs-done") { for (const k in BUSY) delete BUSY[k]; if (m.state) keep(m.state); return; }
     if (m.type) { WEB.engine = m.type; WEB.engineError = m.error || ""; WEB.onEngine(); if (m.type === "failed") failAll(m.error); return; }
     if (m.state) keep(m.state);
     const w = waiting.get(m.id); if (!w) return;
@@ -121,6 +127,9 @@ async function route(url, init) {
     if (body.size > 60000000) return json({ error: "The file is larger than 60 MB." }, 400);
     body = await body.arrayBuffer();
   } else if (typeof body === "string") body = new TextEncoder().encode(body).buffer;
+  // While the worker is busy with a job, the page's questions about its progress are answered here.
+  const busy = url.startsWith("/api/translate-status") ? BUSY.translate : url.startsWith("/api/proofread-status") ? BUSY.proofread : null;
+  if (busy) return json({ state: "running", message: busy.message, done: busy.done || 0, total: busy.total || 0 });
   const reply = await ask(method, url, headers, body);
   if (reply.status === 400 && (url === "/api/read" || url === "/api/sample" || url === "/api/load"))
     reply.clone().json().then((j) => { if (j.code === "no_key" && WEB.onNeedKey) WEB.onNeedKey(); }).catch(() => {});

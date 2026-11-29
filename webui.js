@@ -7,9 +7,12 @@ const WEB = window.ORATTRRR_WEB;
 Object.assign(S, WEB.savedSettings()); applyTheme(); applyTextSize(); applyContrast();
 
 // ------------------------------------------------------------------ Cloud only: parts for later versions step aside
-const LATER = ["overviewBtn", "saveAudio", "proofread", "refine", "untidy"];
+const LATER = ["overviewBtn", "saveAudio", "refine", "untidy"];        // Tidy split: Gemini sorts every photographed page
 for (let i = MORE.length - 1; i >= 0; i--) if (LATER.includes(MORE[i][0])) MORE.splice(i, 1);
 MORE_SW.length = 0;
+
+// the held-back notice and the proofreading banner live with the privacy choice on the Mac, which the web app hides
+$("langBox").before($("heldBox"), $("proofBanner"));
 
 // ------------------------------------------------------------------ the key
 WEB.openKey = () => {

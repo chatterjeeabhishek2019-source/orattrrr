@@ -28,13 +28,14 @@ async function boot(msg) {
   core = py.pyimport("webcore");
   if (msg.testVoice) core.TEST_VOICE = true;
   core.restore(msg.state || "{}");
+  core.set_progress((text) => self.postMessage(text));          // a job's progress, while the worker is busy with it
   lastState = core.snapshot();
 }
 
 // The image libraries (15 MB) are fetched only when a photo is first opened or looked at, then kept for next time.
 const PHOTO_NAME = /\.(jpe?g|png|tiff?|webp|heic)$/i;
 function needsKit(msg) {
-  if (msg.path.startsWith("/api/photo") || msg.path === "/api/gap-crop") return true;
+  if (msg.path.startsWith("/api/photo") || msg.path === "/api/gap-crop" || msg.path === "/api/proofread") return true;
   return msg.path === "/api/load" && PHOTO_NAME.test(decodeURIComponent((msg.headers || {})["X-Filename"] || ""));
 }
 function photoKit() {
@@ -66,7 +67,11 @@ self.onmessage = async (e) => {
     catch (err) { started.reject(err); self.postMessage({ type: "failed", error: String((err && err.message) || err) }); }
     return;
   }
-  try { await ready; if (needsKit(msg)) await photoKit(); answer(msg); }
+  try {
+    await ready; if (needsKit(msg)) await photoKit(); answer(msg);
+    // a translation or proofreading started by that call runs now; the page is told how it goes meanwhile
+    if (core.has_deferred()) { core.run_deferred(); lastState = core.snapshot(); self.postMessage({ type: "jobs-done", state: lastState }); sync(false); }
+  }
   catch (err) {
     const body = new TextEncoder().encode(JSON.stringify({ error: "The reading engine had a problem: " + String((err && err.message) || err).slice(-300) })).buffer;
     self.postMessage({ id: msg.id, status: 500, headers: { "Content-Type": "application/json" }, body }, [body]);

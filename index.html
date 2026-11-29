@@ -776,7 +776,9 @@
 <style>
 /* Orattrrr web. Parts that arrive in later stages are kept out of sight (the Mac page's scripts still expect them). */
 #overviewBtn, #overview, #privacy, #saveAudio, #npSave, #musicWrap, #npMusic, #autoProofWrap, #figWrap, #proofOffer,
-#refine, #untidy, #proofread, #discModes, #discHint, .dlang, #npPriv { display: none !important; }
+#refine, #untidy, #discModes, #discHint, #npPriv { display: none !important; }
+/* the banners that sit with the privacy choice on the Mac sit above the text here */
+#reader > #heldBox, #reader > #proofBanner { margin: 0 0 14px; }
 
 .webfoot { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 2px 26px; width: 100%; }
 .webfoot .linkbtn { margin: 0; padding: 6px 0; width: auto; }
@@ -854,7 +856,7 @@
         <button class="btn" id="readHeadlines">Headlines</button>
         <button class="btn hidden" id="refine">Tidy split</button>
         <button class="btn hidden" id="untidy" title="Go back to the page as it was before the split was tidied">Undo tidy split</button>
-        <button class="btn hidden" id="proofread" title="Cloud only: parts of the photo and the article text go to Anthropic">Proofread</button>
+        <button class="btn hidden" id="proofread" title="Gemini re-reads each column from your photo (your Gemini key)">Proofread</button>
       </div>
     </section>
   </div></aside>
@@ -1663,10 +1665,10 @@ function heldBanner() {
     fix.type = "button"; fix.onclick = () => { const c = document.querySelector(".gapchip"); if (c) { c.scrollIntoView({ behavior: "smooth", block: "center" }); c.click(); } };
     row.appendChild(fix);
   }
-  const canProof = false;
+  const canProof = (doc.photo && !doc.proofread) || (doc.parts || []).some((x) => x.photo && !x.proofread);
   if (canProof) {
-    const pf = el("button", "btn" + (row.children.length ? "" : " primary"), "Check it against the photo (Cloud)");
-    pf.type = "button"; pf.title = "Claude re-reads each column from your photo. Parts of the photo go to Anthropic."; pf.onclick = () => runProofread();
+    const pf = el("button", "btn" + (row.children.length ? "" : " primary"), "Check it against the photo (Gemini)");
+    pf.type = "button"; pf.title = "Gemini re-reads each column from your photo. Parts of the photo go to Google."; pf.onclick = () => runProofread();
     row.appendChild(pf);
   }
   const again = el("button", "btn", "Re-upload a better photo");
@@ -1923,7 +1925,7 @@ function langBox(text, kind, buttons) {               // kind: "" (working, with
 const toEnglish = () => { $("narrate").value = ""; $("narrate").onchange(); };
 function langNote() {
   const sent = privacy === "masked" ? "Names, numbers, dates and codes stay on this Mac, so names stay in English letters."
-    : "Numbers, dates and codes are not sent to Claude. Names are sent" + (narrate() === "hinglish" ? " and stay in English letters." : ", so they can be written in " + langName() + ".") + " Names you listed as always private stay hidden.";
+    : "Translated by Gemini. Numbers, dates and codes are not sent to it; Orattrrr puts them back. Names are sent" + (narrate() === "hinglish" ? " and stay in English letters." : ", so they can be written in " + langName() + ".");
   return MASKED_LANGS.includes(narrate()) ? sent : sent + " Figures are read by Google’s " + langName() + " voice, not by Orattrrr’s own number rules.";
 }
 function dropTranslation() {                          // stop any translating under way
@@ -2294,7 +2296,7 @@ async function proofreadOne(d, prefix) {
   for (;;) {
     await new Promise((r) => setTimeout(r, 1500));
     const s = await (await fetch("/api/proofread-status?id=" + start.job)).json();
-    if (s.error) throw new Error(s.error === "not_signed_in" ? "Claude is not signed in on this Mac." : s.error);
+    if (s.error) throw new Error(s.error);
     if (s.state === "done") return s.doc;
     say((prefix || "") + (s.message || "Working…"));
     proofBanner("Proofreading: " + (prefix || "") + (s.message || "working…"));
@@ -2305,8 +2307,8 @@ async function runProofread() {
   proofreading = true; doc.proofTried = true;
   stop(); $("proofread").disabled = true; $("proofreadNow").disabled = true; $("proofOffer").classList.add("hidden");
   const before = privacy;
-  proofBanner("Proofreading this page from the photo. This takes about a minute; best to wait before pressing play.");
-  say("Proofreading: each column of the article is cut out of your photo and read again, zoomed in, by Claude, then the article is read through for names and sense. Parts of the photo and the article text go to Anthropic. This takes about a minute…");
+  proofBanner("Proofreading this page from the photo with Gemini. This takes a few minutes, and nothing can be read aloud until it ends.");
+  say("Proofreading: each column is cut out of your photo and read again by Gemini, then the article is read through for names and sense. Parts of the photo and the article text go to Google. Names and amounts are never guessed.");
   const failures = [];
   try {
     let result;
@@ -3375,12 +3377,13 @@ const moIcon = new MutationObserver(() => npUpdate()); moIcon.observe(body, { at
 const MORE = [
   ["readAll", "Read everything"], ["readHeadlines", "Read the headlines"], ["overviewBtn", "Overview", "A summary first"],
   ["readSelection", "Read the highlighted words"], ["readTicked", "Read the ticked paragraphs"], ["editMode", "Edit text", "Mend a word"], ["seePage", "See the photo", "Check the print"],
-  ["saveAudio", "Save as an audio file", ".m4a"], ["proofread", "Proofread from the photo", "Cloud"], ["refine", "Tidy the split"], ["untidy", "Undo the tidied split"],
+  ["saveAudio", "Save as an audio file", ".m4a"], ["proofread", "Proofread from the photo", "Gemini"], ["refine", "Tidy the split"], ["untidy", "Undo the tidied split"],
 ];
 const MORE_SW = [["maskToggle", "Show exactly what leaves this Mac"], ["proofreadAuto", "Proofread photographed pages automatically"], ["figuresRead", "Read charts and figures after the article"], ["brainToggle", "AI brain for Hinglish, abbreviations and pausing"]];
 function openMore() {
   const list = $("moreList"); list.innerHTML = "";
   const add = (label, note, fn, opts) => { const b = el("button", (opts && opts.cls) || ""); b.type = "button"; b.appendChild(document.createTextNode(label)); if (note) b.appendChild(el("small", "", note)); if (opts && opts.disabled) b.disabled = true; b.onclick = fn; list.appendChild(b); return b; };
+  add("Show and read in", langName(), () => { sheetClose("moreSheet"); openDisc(); });
   for (const [id, label, note] of MORE) {
     const n = $(id); if (!n || n.classList.contains("hidden") || n.closest(".hidden")) continue;
     add(label, note || "", () => { sheetClose("moreSheet"); n.click(); if (id === "readAll" || id === "readHeadlines") npOpen(); if (id === "overviewBtn" || id === "editMode") { npClose(); setTimeout(() => (id === "overviewBtn" ? $("overview") : $("reader")).scrollIntoView({ behavior: "smooth", block: "start" }), 400); } }, { disabled: n.disabled });
