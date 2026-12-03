@@ -1065,10 +1065,16 @@
     <div class="pair"><select id="setMale"></select><button class="btn" data-sample="setMale">Hear it</button></div>
     <label class="f" for="setPace">Pace</label>
     <select id="setPace">
-      <option value="unhurried">Unhurried: slower and clearer</option>
+      <option value="unhurried">Unhurried: longer pauses</option>
       <option value="natural">Natural</option>
       <option value="brisk">Brisk</option>
     </select>
+    <label class="f" for="setExpressive">Narrator</label>
+    <select id="setExpressive">
+      <option value="on">Expressive (Gemini)</option>
+      <option value="off">Standard voice only</option>
+    </select>
+    <p class="soft" id="expressiveState" style="margin:8px 0 0"></p>
   </section>
 
   <section>
@@ -1095,10 +1101,10 @@
   </section>
 
   <section id="gemSection">
-    <h2>Gemini, for photos (optional)</h2>
+    <h2>Gemini (optional)</h2>
     <p id="gemState" class="soft" style="margin:0 0 8px"></p>
     <div class="pair"><input id="gemKey" type="password" autocomplete="off" placeholder="Paste your Gemini API key" aria-label="Gemini API key"><button class="btn" id="saveGem" type="button">Save key</button></div>
-    <p class="keynote">With a Gemini key, Gemini looks at each photographed page and sorts Google's lines into articles (it sends back line numbers only: every word you hear is as Google read it), and reads every amount of money a second time. An amount is read aloud only when both agree; otherwise its article is held back for you to check. Without a key, Orattrrr's own rules sort the page. Get a key at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a>. On Gemini's free tier, Google may use what you send to improve its products.</p>
+    <p class="keynote">With a Gemini key, Gemini’s expressive narrator reads prose in English (with an Indian accent), Hindi and Bengali, from Google’s free daily allowance; when that runs out, the standard voice carries on by itself (Settings, Voice, Narrator). Gemini also looks at each photographed page and sorts Google's lines into articles (it sends back line numbers only: every word you hear is as Google read it), and reads every amount of money a second time. An amount is read aloud only when both agree; otherwise its article is held back for you to check. Without a key, Orattrrr's own rules sort the page. Get a key at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a>. On Gemini's free tier, Google may use what you send to improve its products.</p>
     <div style="margin-top:12px"><button class="btn" id="forgetGem" type="button">Forget my Gemini key</button></div>
   </section>
 
@@ -1207,10 +1213,17 @@ async function refreshState(first) {
   $("quota").innerHTML = "Google voice: <b>" + left.toLocaleString("en-IN") + "</b> characters left this month (" +
     s.used.toLocaleString("en-IN") + " of " + s.guard.toLocaleString("en-IN") + " used)";
   $("keyState").textContent = s.hasKey ? "A Google key is saved in this browser." : "No key yet. Reading needs one.";
+  const ex = s.expressive || {};
+  $("expressiveState").textContent = !ex.key ? "Needs a Gemini key: add one under “Gemini (optional)” below. Until then the standard voice reads."
+    : S.expressive === false ? "The standard voice reads everything."
+    : ex.resting ? "Resting for now (" + ex.why + "). The standard voice reads until about " + new Date(Date.now() + ex.resting * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) + "."
+    : "Reads prose in English, Hindi and Bengali" + (ex.today ? " (" + ex.today + " paragraphs today)" : "") + "." +
+      (ex.backup ? " The main model has rested for now; the back-up " + ex.model + " is reading." : "") +
+      " Back-ups: 3.1 Flash, then 2.5 Flash, then the standard voice, each taking over by itself. Figures, codes, translations and other languages use the standard voice. On Google’s free tier, Google may use the text to improve its products.";
   if (!first) return;
   S = Object.assign(S, s.settings);
   for (const [id, names] of [["setFemale", s.voices.female], ["setMale", s.voices.male]]) for (const n of names) $(id).appendChild(new Option(n, n));
-  $("setFemale").value = S.female; $("setMale").value = S.male; $("setPace").value = S.pace;
+  $("setFemale").value = S.female; $("setMale").value = S.male; $("setPace").value = S.pace; $("setExpressive").value = S.expressive === false ? "off" : "on";
   $("setPron").value = s.pronunciations.trim();
   canListen = !!(s.voiceCommands && navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
   applyTheme(); applyTextSize(); applyContrast(); applyGender();
@@ -1221,6 +1234,7 @@ $("settings").addEventListener("click", (e) => { if (e.target === $("settings"))
 $("setFemale").onchange = () => { S.female = $("setFemale").value; applyGender(); audioCache.clear(); saveSettings(); };
 $("setMale").onchange = () => { S.male = $("setMale").value; applyGender(); audioCache.clear(); saveSettings(); };
 $("setPace").onchange = () => { S.pace = $("setPace").value; audioCache.clear(); saveSettings(); };
+$("setExpressive").onchange = () => { S.expressive = $("setExpressive").value === "on"; audioCache.clear(); saveSettings().then(() => refreshState()); };
 const sampler = new Audio();
 document.querySelectorAll("[data-sample]").forEach((b) => b.onclick = async () => {
   b.disabled = true;
@@ -1234,9 +1248,12 @@ $("saveLists").onclick = async () => {
   setTimeout(() => { $("listsSaved").textContent = ""; }, 2500);
 };
 $("saveKey").onclick = async () => {
-  // Google's newer keys (with dots) work for Gemini only; the voice and Vision refuse them, and nothing would play.
-  if ($("key").value.trim().includes(".")) { $("keyState").textContent = "That looks like a Gemini key (it has dots in it). The Google voice and photo reader need a Google Cloud API key, which starts with “AIza”. Your saved key was not changed."; return; }
-  try { await post("/api/key", { key: $("key").value }); $("key").value = ""; refreshState(); }
+  // Google's newer keys (with dots) work for Gemini only: they are kept for the expressive narrator, and the Google
+  // Cloud key (for the standard voice and photos) is left as it was.
+  try {
+    const r = await (await post("/api/key", { key: $("key").value })).json(); $("key").value = ""; await refreshState();
+    if (r.gemini) { $("keyState").textContent = "Saved as your Gemini key, for the expressive narrator. Your Google Cloud key was not changed."; audioCache.clear(); }
+  }
   catch (e) { $("keyState").textContent = e.message; }
 };
 // ---------------------------------------------------------------- the one-screen flow
@@ -1824,18 +1841,24 @@ function show(d, how) {
     const row = el("div", "para" + (head ? " head" : "") + (p.headline ? " headline" : ""));
     const box = el("input", "box"); box.type = "checkbox"; box.dataset.para = pi; box.setAttribute("aria-label", "Include paragraph " + (pi + 1)); box.onchange = tickChanged;
     const para = el("p");
-    // Short sentences are read together in one breath, so the voice keeps a natural
-    // rhythm instead of stopping and starting. Long sentences are read on their own.
+    // A paragraph is read whole, so the voice can shape it as a person would, instead of starting afresh every
+    // sentence or two. Only a very long paragraph is split, into even parts at sentence ends.
     let unit = null;
+    const paraLen = p.sentences.reduce((n, t) => n + t.length + 1, 0), target = paraLen / Math.ceil(paraLen / 850);
     p.sentences.forEach((text, si) => {
       const span = el("span", "s"); renderSentence(span, text, pi, si);
-      if (!unit || unit.text.length >= 150 || unit.text.length + text.length > 330) {
+      if (!unit || unit.text.length >= target - 40 || unit.text.length + text.length > 1000) {
         unit = { text: "", para: pi, page: p.page, head, els: [], raw: [], article: p.article != null ? p.article : null, headline: !!p.headline };
         flat.push(unit);
       }
-      const idx = flat.length - 1;
+      const idx = flat.length - 1, k = unit.els.length;
       unit.text = (unit.text + " " + text).trim(); unit.els.push(span); unit.raw.push(text);
-      span.onclick = () => { if (editing) return openEdit(pi, si); if (!String(window.getSelection())) start(range(idx, flat.length - 1), idx); };
+      span.onclick = () => {
+        if (editing) return openEdit(pi, si);
+        if (String(window.getSelection())) return;
+        if (qpos >= 0 && queue[qpos] === idx && playerUnit === idx && player.duration) return seekSentence(k);
+        start(range(idx, flat.length - 1), idx); pendingFrac = sentStarts(flat[idx])[k] || 0; litSentence(k);
+      };
       chars += text.length; sentenceCount += 1;
       para.appendChild(span); para.appendChild(document.createTextNode(" "));
     });
@@ -1858,7 +1881,7 @@ function show(d, how) {
 }
 function webCloud() { const r = document.querySelector("input[name=privacy][value=cloud]"); r.checked = true; r.onchange(); }
 function minutes(chars, about) {
-  const rate = { unhurried: 0.88, natural: 1, brisk: 1.1 }[S.pace] * parseFloat($("rate").value);
+  const rate = { unhurried: 0.9, natural: 1, brisk: 1.1 }[S.pace] * parseFloat($("rate").value);
   const m = chars / (12.5 * rate) / 60;
   return m < 1 ? "under a minute" : (about ? "about " : "") + Math.round(m) + " min";
 }
@@ -2076,7 +2099,7 @@ $("readSelection").onclick = () => { const s = selectedSentences(); window.getSe
 // ---------------------------------------------------------------- playback
 function audioKey(i) {
   const f = flat[i], announce = headlinesMode && f.headline;
-  return [i, privacy, speaker(), $("brainToggle").checked, S.pace, announce, narrate(), paceFor(f)].join("|");
+  return [i, privacy, speaker(), $("brainToggle").checked, S.pace, announce, narrate(), paceFor(f), S.expressive !== false].join("|");
 }
 function fetchAudio(i) {
   const brainOn = $("brainToggle").checked;
@@ -2086,7 +2109,9 @@ function fetchAudio(i) {
   const rate = paceFor(f);
   const key = audioKey(i);
   if (!audioCache.has(key)) {
-    const p = post("/api/read", Object.assign(words, { privacy, speaker: speaker(), brain: brainOn && !announce, translate: lang, rate })).then((r) => r.blob()).then((b) => URL.createObjectURL(b));
+    const p = post("/api/read", Object.assign(words, { privacy, speaker: speaker(), brain: brainOn && !announce, translate: lang, rate }))
+      .then((r) => { voiceOf.set(key, { voice: r.headers.get("X-Orattrrr-Voice"), why: decodeURIComponent(r.headers.get("X-Orattrrr-Why") || "") }); return r.blob(); })
+      .then((b) => URL.createObjectURL(b));
     p.catch(() => audioCache.delete(key));
     p.then((url) => noteClip(key, i, url)).catch(() => {});
     audioCache.set(key, p);
@@ -2178,12 +2203,36 @@ function progress() {
 function mark() {
   flat.forEach((f) => f.els.forEach((e) => e.classList.remove("queued", "now")));
   queue.forEach((i, k) => { if (k > qpos) flat[i].els.forEach((e) => e.classList.add("queued")); });
-  if (qpos >= 0 && qpos < queue.length) {
-    const cur = flat[queue[qpos]].els;
-    cur.forEach((e) => e.classList.add("now"));
-    cur[0].scrollIntoView({ behavior: "smooth", block: "center" });
-  }
+  litK = -1;
+  if (qpos >= 0 && qpos < queue.length) litSentence(0);
   progress();
+}
+// A paragraph is one clip, so where each sentence starts inside it is estimated from its letters.
+function sentStarts(f) {
+  const lens = f.raw.map((t) => t.length + 1); if (f.caution) lens[0] += CAUTION.length + 1;
+  const tot = lens.reduce((a, b) => a + b, 0); let acc = 0;
+  return lens.map((n) => { const st = acc / tot; acc += n; return st; });
+}
+function sentNow() {                             // the sentence being read in the current paragraph
+  if (qpos < 0) return 0;
+  const f = flat[queue[qpos]], d = player.duration;
+  if (f.els.length < 2 || playerUnit !== queue[qpos] || !d || !isFinite(d)) return Math.max(0, litK);
+  const frac = player.ended ? 1 : player.currentTime / d; let k = 0;
+  sentStarts(f).forEach((st, i) => { if (frac >= st - 0.01) k = i; });
+  return k;
+}
+let litK = -1, pendingFrac = 0, restingSaid = "";
+const voiceOf = new Map();                       // audio key -> which voice read it, from the server
+function litSentence(k) {
+  if (qpos < 0 || qpos >= queue.length || k === litK) return;
+  const els = flat[queue[qpos]].els; litK = k;
+  els.forEach((e, i) => { e.classList.toggle("now", i === k); e.classList.toggle("queued", i > k); });
+  els[Math.min(k, els.length - 1)].scrollIntoView({ behavior: "smooth", block: "center" });
+}
+function seekSentence(k) {
+  const f = flat[queue[qpos]];
+  player.currentTime = sentStarts(f)[k] * player.duration; litSentence(k);
+  if (!playing) resumePlayback();
 }
 let headlinesMode = false, overviewText = [], overviewLang = "";
 function articleUnits(n) { return flat.map((f, i) => (f.article === n ? i : -1)).filter((i) => i >= 0); }
@@ -2416,7 +2465,7 @@ function start(list, at, headlines) {
   if (!privacy) { say("First choose how private this document is: Private, Masked or Cloud.", true); $("privacy").scrollIntoView({ behavior: "smooth", block: "start" }); return; }
   if (!trReady()) { stop(); say(whyNotReady(), true); return; }
   queue = list; qpos = at != null ? Math.max(0, list.indexOf(at)) : 0;
-  sigAllowed = at == null; pendingSeek = 0;
+  sigAllowed = at == null; pendingSeek = 0; pendingFrac = 0;
   if (!narrate() && $("brainToggle").checked) return prepareThenPlay();
   playCurrent();
 }
@@ -2456,13 +2505,18 @@ async function playCurrent() {
     sigAllowed = false;
     await musicBefore(flat[queue[qpos]], mine);
     if (mine !== token || !playing) return;
-    const want = pendingSeek; pendingSeek = 0;
+    const want = pendingSeek, frac = pendingFrac; pendingSeek = 0; pendingFrac = 0;
     sigFade();                                     // the reading never starts over the signature (normally already silent)
-    player.src = url; playerUnit = queue[qpos]; applyRate();
+    player.src = url; playerUnit = queue[qpos]; applyRate(); litK = -1;
     if (want) player.currentTime = want;
     await player.play();
     if (want && Math.abs(player.currentTime - want) > 0.3) player.currentTime = want;
-    say("Reading."); refreshState(); musicAfter(flat[queue[qpos]]);
+    if (frac && player.duration && isFinite(player.duration)) player.currentTime = frac * player.duration;
+    const v = voiceOf.get(audioKey(queue[qpos])) || {};
+    if (v.voice === "resting" && v.why !== restingSaid) { restingSaid = v.why; say("The standard voice is reading: " + v.why + "."); }
+    else say("Reading.");
+    if (v.voice === "expressive") restingSaid = "";
+    refreshState(); musicAfter(flat[queue[qpos]]);
   } catch (e) {
     if (mine !== token) return;
     if (e.code === "needs_translation" && narrate() && tr) {          // the text or what is hidden changed since: translate again
@@ -2488,7 +2542,7 @@ player.onended = () => {
   }
   sigAllowed = true;
   // A careful reader breathes between sentences and stops longer between paragraphs and after headings.
-  let gap = !there ? 0 : here.head || there.head ? 1000 : there.para !== here.para ? 850 : 340;
+  let gap = (!there ? 0 : here.head || there.head ? 1000 : there.para !== here.para ? 850 : 340) * gapX();
   gap += musicGap(here, there);
   gapTimer = setTimeout(playCurrent, gap / parseFloat($("rate").value));
 };
@@ -2518,7 +2572,17 @@ function toggle() {
   if (qpos < 0) { if (doc) start(range(0, flat.length - 1)); return; }
   if (playing) pausePlayback("Paused. Press Space to give a command or continue."); else resumePlayback();
 }
-function step(by) { if (qpos < 0) return; sigAllowed = false; pendingSeek = 0; qpos = Math.min(queue.length - 1, Math.max(0, qpos + by)); playCurrent(); }
+// Back, again and next move a sentence at a time, inside the paragraph being read or across into the next one.
+function step(by) {
+  if (qpos < 0) return;
+  sigAllowed = false; pendingSeek = 0; pendingFrac = 0;
+  let pos = qpos, k = sentNow() + by;
+  while (k < 0 && pos > 0) { pos--; k += flat[queue[pos]].els.length; }
+  while (pos < queue.length - 1 && k >= flat[queue[pos]].els.length) { k -= flat[queue[pos]].els.length; pos++; }
+  k = Math.max(0, Math.min(flat[queue[pos]].els.length - 1, k));
+  if (pos === qpos && playerUnit === queue[qpos] && player.duration && isFinite(player.duration) && !player.ended) return seekSentence(k);
+  qpos = pos; pendingFrac = sentStarts(flat[queue[pos]])[k]; playCurrent();
+}
 function applyRate() {
   const r = parseFloat($("rate").value);
   player.preservesPitch = true; player.playbackRate = r;
@@ -2710,10 +2774,12 @@ function noteClip(key, i, url) {
   a.onloadedmetadata = () => { if (isFinite(a.duration) && a.duration > 0) { clipLen.set(key, a.duration); cpsChars += flat[i] ? flat[i].text.length : 0; cpsSecs += a.duration; TL = null; scrubPaint(true); } a.removeAttribute("src"); };
   a.src = url;
 }
-function cps() { return cpsSecs > 6 ? cpsChars / cpsSecs : 12.5 * ({ unhurried: 0.88, natural: 1, brisk: 1.1 }[S.pace] || 1); }
+function cps() { return cpsSecs > 6 ? cpsChars / cpsSecs : 12.5 * ({ unhurried: 0.9, natural: 1, brisk: 1.1 }[S.pace] || 1); }
+// Unhurried reads at the natural speed with longer pauses (a slowed voice sounds flat). Same numbers as GAPS in server.py.
+function gapX() { return { unhurried: 1.3, natural: 1, brisk: 0.85 }[S.pace] || 1; }
 function gapAfter(i, j) {
   const here = flat[i], there = flat[j]; if (!there) return 0;
-  return (here.head || there.head ? 1000 : there.para !== here.para ? 850 : 340) / 1000;
+  return (here.head || there.head ? 1000 : there.para !== here.para ? 850 : 340) * gapX() / 1000;
 }
 function timeline() {                            // when each sentence starts, and the total, at the current speed
   const list = queue.length ? queue : doc ? range(0, flat.length - 1).filter((i) => !isHeld(flat[i])) : [];
@@ -3192,7 +3258,7 @@ function runCommand(heard) {
   if (c.do === "resume") return resumePlayback();
   if (c.do === "stop") return say("Stopped here. Press Space to give a command.");
   if (c.do === "top") return jump(0);
-  if (c.do === "step") return jump(qpos + c.by);
+  if (c.do === "step") return step(c.by);
   if (c.do === "gender") { setGender(c.g); return jump(qpos); }
   if (c.do === "paraStart") return jump(paraStartPos(qpos));
   if (c.do === "paraPrev") { const p = paraStartPos(qpos); return jump(p > 0 ? paraStartPos(p - 1) : 0); }
@@ -3354,8 +3420,12 @@ function npTick() {
   cancelAnimationFrame(npRaf);
   if (!npWords.length) return scrubPaint();
   const d = player.duration, frac = player.ended ? 1 : d && isFinite(d) ? player.currentTime / d : 0;
-  const total = npWords.reduce((n, w) => n + w.textContent.length + 1, 0); let acc = 0;
-  npWords.forEach((w) => { acc += w.textContent.length + 1; w.classList.toggle("lit", acc / total <= frac + 0.04); });
+  const total = npWords.reduce((n, w) => n + w.textContent.length + 1, 0); let acc = 0, next = null;
+  npWords.forEach((w) => { acc += w.textContent.length + 1; const lit = acc / total <= frac + 0.04; w.classList.toggle("lit", lit); if (!lit && !next) next = w; });
+  const box = $("npNow");                         // a whole paragraph can be taller than the panel: keep the voice in view
+  if (next && box.scrollHeight > box.clientHeight && (next.offsetTop - box.scrollTop > box.clientHeight * 0.7 || next.offsetTop < box.scrollTop))
+    box.scrollTop = Math.max(0, next.offsetTop - box.clientHeight * 0.3);
+  if (playing && playerUnit === queue[qpos]) litSentence(sentNow());
   scrubPaint();
   if (playing && !player.paused) npRaf = requestAnimationFrame(npTick);
 }

@@ -20,6 +20,7 @@ import io
 import json
 import os
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -51,7 +52,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CACHE_DIR = os.path.join(HERE, "cache")
 KEY_FILE = os.path.join(HERE, "google_key.txt")
 USAGE_FILE = os.path.join(HERE, "usage.json")
-PORT = 4190
+PORT = int(os.environ.get("ORATTRRR_PORT") or 4190)   # another port = a developer's second copy
 RATE = 24000                      # samples per second, mono, 16-bit
 MONTHLY_GUARD = 900000            # stop before the 1,000,000 free characters
 ENDPOINT = "https://texttospeech.googleapis.com/v1/text:synthesize"
@@ -73,8 +74,11 @@ _usage_lock = threading.Lock()
 
 SETTINGS_FILE = os.path.join(HERE, "settings.json")
 DEFAULTS = {"female": "Kore", "male": "Charon", "gender": "female", "pace": "unhurried",
-            "theme": "auto", "textSize": 21, "contrast": "standard"}
-PACES = {"unhurried": 0.88, "natural": 1.0, "brisk": 1.1}
+            "theme": "auto", "textSize": 21, "contrast": "standard", "expressive": True}
+# Unhurried is no longer a slowed voice (slowing Chirp flattens it): it reads at the natural speed with longer pauses
+# between sentences and paragraphs (GAPS below, and the same numbers in reader.html).
+PACES = {"unhurried": 1.0, "natural": 1.0, "brisk": 1.1}
+GAPS = {"unhurried": 1.3, "natural": 1.0, "brisk": 0.85}
 _settings = None
 
 
@@ -114,6 +118,8 @@ def save_settings(data):
         s["textSize"] = max(16, min(48, int(data["textSize"])))
     if data.get("contrast") in ("standard", "high", "max"):
         s["contrast"] = data["contrast"]
+    if isinstance(data.get("expressive"), bool):
+        s["expressive"] = data["expressive"]
     with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
         json.dump(s, f)
     for key, path in (("pronunciations", director.PRON_FILE), ("alwaysMask", director.NAMES_FILE)):
@@ -197,11 +203,26 @@ def silence(ms):
 
 
 def pcm_from_wav(blob):
-    """Pull raw samples out of a WAV blob without trusting its length header."""
-    i = blob.find(b"data")
-    if blob[:4] != b"RIFF" or i < 0:
+    """Pull raw samples out of a WAV blob. Walks the chunks and stops at the end of the "data" chunk: Gemini 3.8 puts a
+    C2PA signature chunk after the sound, which played as a loud screech when everything after "data" was taken.
+    A missing or impossible length (streamed WAVs write 0 or 0xFFFFFFFF) still falls back to the rest of the blob."""
+    if blob[:4] != b"RIFF" or blob[8:12] != b"WAVE":
         return blob
-    return blob[i + 8:]
+    i = 12
+    while i + 8 <= len(blob):
+        cid, size = blob[i:i + 4], struct.unpack("<I", blob[i + 4:i + 8])[0]
+        if cid == b"data":
+            end = i + 8 + size
+            if size == 0 or end > len(blob):
+                end = len(blob)
+                k = blob.rfind(b"C2PA", i + 8)  # a signature chunk that runs to the very end is not sound either
+                if k > 0 and k + 8 <= len(blob) and k + 8 + struct.unpack("<I", blob[k + 4:k + 8])[0] == len(blob):
+                    end = k
+            pcm = blob[i + 8:end]
+            return pcm[: len(pcm) // 2 * 2]
+        i += 8 + size + (size & 1)
+    j = blob.find(b"data")
+    return blob[j + 8:] if j >= 0 else blob
 
 
 def trim(pcm, threshold=260, pad_ms=14):
@@ -301,6 +322,283 @@ def _google_tts(field, content, lang, speaker):
     data = _ask_google(body, key)
     add_usage(len(content))
     return pcm_from_wav(base64.b64decode(data["audioContent"]))
+
+
+# ---------------------------------------------------------------- the expressive narrator (Gemini)
+# In Cloud mode, prose in English, Hindi and Bengali is read by a Gemini voice that is told how to read it. It works on
+# whole paragraphs and on the visitor's own free Gemini allowance, which is per model (gemini-3.8-flash-tts: 10
+# requests a day). When one model cannot answer (its allowance is used up, it is busy or slow), that model rests and the
+# next one reads. When every model rests, or the key is refused, the standard voice (Chirp) reads instead.
+# Figures, codes and every other language stay with the standard voice, which never changes a word.
+GEMINI_FILE = os.path.join(HERE, "gemini_key.txt")
+GEMINI_MODELS = ("gemini-3.8-flash-tts",                 # the main voice
+                 "gemini-3.1-flash-tts-preview",         # back-ups, tried in this order (user's choice, 2 Dec 2026)
+                 "gemini-2.5-flash-preview-tts")         # (2.5 Pro has no free allowance at all)
+GEMINI_SHORT = {"gemini-3.8-flash-tts": "3.8 Flash", "gemini-3.1-flash-tts-preview": "3.1 Flash",
+                "gemini-2.5-flash-preview-tts": "2.5 Flash"}
+GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent"
+GEMINI_TIMEOUT = 60                      # seconds; slower than this and the next voice reads (2.5 Flash is slow)
+GEMINI_NOTES = "n1"                      # change when the notes below change, so old clips are not reused
+GEMINI_LANGS = {
+    "en": ("English", "en-IN", "educated Indian English, as spoken by a polished Indian radio or audiobook narrator. "
+                               "Not British, not American."),
+    "hi": ("Hindi", "hi-IN", "a native Hindi speaker with clear, cultured diction."),
+    "bn": ("Bengali", "bn-IN", "a native Bengali speaker with clear, cultured diction."),
+}
+GEMINI_PACE = {
+    "unhurried": "unhurried but never slow or flat. Let the commas breathe; give full stops, semicolons and "
+                 "paragraph breaks a real pause.",
+    "natural": "a natural reading pace, never flat. Let the commas breathe; give full stops and paragraph breaks "
+               "a clear pause.",
+    "brisk": "brisk and lively, every word still clear. Short pauses at commas, clear ones at full stops.",
+}
+_gemini = {"rest": {}, "lock": threading.Lock()}     # model, or "*" for the key itself -> (rest until, why)
+
+
+class GeminiPass(Exception):
+    """The expressive voice could not read this piece; the standard voice reads it instead."""
+
+
+def gemini_key():
+    return read_text(GEMINI_FILE).strip()
+
+
+def save_gemini_key(key):
+    fd = os.open(GEMINI_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(key.strip())
+    os.chmod(GEMINI_FILE, 0o600)
+    with _gemini["lock"]:                         # a new key deserves a fresh try
+        _gemini["rest"].clear()
+
+
+def expressive_on():
+    return bool(load_settings().get("expressive")) and bool(gemini_key()) and not FAKE
+
+
+def _rest_of(model):
+    """(seconds left, why) if this model is resting, else (0, "")."""
+    now, best = time.time(), (0, "")
+    for k in (model, "*"):
+        until, why = _gemini["rest"].get(k, (0.0, ""))
+        if until - now > best[0]:
+            best = (until - now, why)
+    return best
+
+
+def gemini_model():
+    """The model that would read next, or None when all are resting."""
+    return next((m for m in GEMINI_MODELS if not _rest_of(m)[0]), None)
+
+
+def gemini_resting():
+    return gemini_model() is None
+
+
+def gemini_rest_info():
+    """While every model rests: (seconds until the first is back, why), else (0, "")."""
+    if not gemini_resting():
+        return 0, ""
+    rests = [_rest_of(m) for m in GEMINI_MODELS]
+    whys = []
+    for _, why in rests:
+        if why and why not in whys:
+            whys.append(why)
+    return min(r[0] for r in rests), "; ".join(whys)
+
+
+def _gemini_rest(model, secs, why):
+    with _gemini["lock"]:
+        until = max(_gemini["rest"].get(model, (0.0, ""))[0], time.time() + secs)
+        _gemini["rest"][model] = (until, why)
+
+
+def _until_pacific_midnight():
+    """Google's free daily allowance starts again at midnight, Pacific time."""
+    try:
+        from zoneinfo import ZoneInfo
+        import datetime
+        now = datetime.datetime.now(ZoneInfo("America/Los_Angeles"))
+        nxt = (now + datetime.timedelta(days=1)).replace(hour=0, minute=5, second=0, microsecond=0)
+        return max(600, (nxt - now).total_seconds())
+    except Exception:
+        return 3 * 3600
+
+
+def gemini_today():
+    try:
+        with open(USAGE_FILE, "r") as f:
+            return int(json.load(f).get("gemini:" + time.strftime("%Y-%m-%d"), 0))
+    except (OSError, ValueError):
+        return 0
+
+
+def _count_gemini(model):
+    with _usage_lock:
+        try:
+            with open(USAGE_FILE, "r") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            data = {}
+        for k in ("gemini:" + time.strftime("%Y-%m-%d"), "gemini:%s:%s" % (time.strftime("%Y-%m-%d"), model)):
+            data[k] = int(data.get(k, 0)) + 1
+        with open(USAGE_FILE, "w") as f:
+            json.dump(data, f)
+
+
+def gemini_prompt(text, lang):
+    name, _, accent = GEMINI_LANGS[lang]
+    pace_note = GEMINI_PACE.get(load_settings().get("pace"), GEMINI_PACE["natural"])
+    # Laid out as director's notes above a transcript: written as plain instructions, the voice read them aloud.
+    return ("# AUDIO PROFILE: Literary audiobook narrator\n"
+            "Speak ONLY the transcript below, in %s. Never speak these notes.\n\n"
+            "## DIRECTOR'S NOTES\n"
+            "Accent: %s\n"
+            "Style: a seasoned narrator reading to a discerning listener. Warm and engaged, alive to the meaning, "
+            "irony and feeling of the text; dialogue gets the character it asks for.\n"
+            "Pacing: %s\n\n"
+            "## TRANSCRIPT\n%s") % (name, accent, pace_note, text)
+
+
+def _retry_seconds(info):
+    for d in (info.get("error") or {}).get("details") or []:
+        if "RetryInfo" in d.get("@type", ""):
+            m = re.match(r"([\d.]+)s", str(d.get("retryDelay", "")))
+            if m:
+                return float(m.group(1))
+    return None
+
+
+def _per_day(info):
+    text = json.dumps(info)
+    return "PerDay" in text or "per day" in text.lower()
+
+
+def _gemini_post(url, body, key, timeout):
+    """(HTTP status, reply text) for one request to Gemini; status 0 when it could not be reached or was too slow.
+    The web app swaps in its own (a browser asks through XMLHttpRequest), so everything around this is shared."""
+    req = urllib.request.Request(url, data=body, method="POST", headers={
+        "Content-Type": "application/json; charset=utf-8", "x-goog-api-key": key})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, r.read().decode("utf-8")
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, e.read().decode("utf-8", "replace")
+        except Exception:
+            return e.code, ""
+    except (OSError, http.client.HTTPException, ValueError) as e:
+        return 0, str(e)
+
+
+def _ask_gemini(text, lang, speaker, model=GEMINI_MODELS[0]):
+    """One reading from one Gemini voice model, as raw samples at RATE. Raises GeminiPass when it cannot, after
+    setting that model (or, for a refused key, every model) to rest."""
+    body = json.dumps({
+        "contents": [{"parts": [{"text": gemini_prompt(text, lang)}]}],
+        "generationConfig": {"responseModalities": ["AUDIO"],
+                             "speechConfig": {"languageCode": GEMINI_LANGS[lang][1],
+                                              "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": speaker}}}},
+    }).encode("utf-8")
+    for attempt in range(2):
+        status, reply = _gemini_post(GEMINI_ENDPOINT % model, body, gemini_key(), GEMINI_TIMEOUT)
+        if status == 200:
+            try:
+                data = json.loads(reply)
+            except ValueError as e:
+                _gemini_rest(model, 300, "Google’s expressive voice did not answer in time")
+                raise GeminiPass(str(e))
+            break
+        if not status:                               # offline, blocked or too slow
+            _gemini_rest(model, 300, "Google’s expressive voice did not answer in time")
+            raise GeminiPass(reply or "no answer")
+        try:
+            info = json.loads(reply)
+        except Exception:
+            info = {}
+        msg = (info.get("error") or {}).get("message") or "HTTP %s" % status
+        if status == 429:
+            wait = _retry_seconds(info)
+            if _per_day(info):
+                _gemini_rest(model, _until_pacific_midnight(), "today’s free Gemini allowance is used up")
+            elif attempt == 0 and wait is not None and wait <= 30:
+                time.sleep(wait + 0.5)                # a per-minute limit: worth one patient retry
+                continue
+            else:
+                _gemini_rest(model, max(wait or 60, 60), "Gemini’s per-minute limit was reached")
+        elif status >= 500:
+            _gemini_rest(model, 600, "Google’s expressive voice is busy")
+        elif status in (401, 403) or "API key" in msg or "API_KEY" in json.dumps(info):
+            _gemini_rest("*", 6 * 3600, "Google refused the Gemini key (%s)" % msg[:120])
+        elif status == 404:                           # the model has been retired or renamed
+            _gemini_rest(model, 24 * 3600, "a Gemini voice model is no longer offered")
+        raise GeminiPass(msg)
+    else:
+        raise GeminiPass("no reply")
+    try:
+        inline = data["candidates"][0]["content"]["parts"][0]["inlineData"]
+        blob = base64.b64decode(inline["data"])
+    except (KeyError, IndexError, TypeError, ValueError):
+        raise GeminiPass("no audio in the reply")
+    _count_gemini(model)
+    if blob[:4] == b"RIFF":
+        with wave.open(io.BytesIO(blob)) as w:
+            if w.getframerate() != RATE or w.getsampwidth() != 2 or w.getnchannels() != 1:
+                raise GeminiPass("unexpected audio format")
+        return pcm_from_wav(blob)
+    mime = inline.get("mimeType", "")
+    if "rate=" in mime and "rate=%d" % RATE not in mime:
+        raise GeminiPass("unexpected audio format: %s" % mime)
+    return blob
+
+
+def _gemini_sane(pcm, text):
+    """Catch a reading that read its notes aloud (far too long) or dropped words (far too short)."""
+    secs, chars = len(pcm) / (2.0 * RATE), len(text)
+    return chars / 30.0 <= secs <= chars / 7.0 + 4
+
+
+def _gemini_path(model, text, lang, speaker):
+    tag = "|".join(["gemini", model, GEMINI_NOTES, load_settings().get("pace", ""), speaker, lang, text])
+    return os.path.join(CACHE_DIR, hashlib.sha1(tag.encode("utf-8")).hexdigest() + ".pcm")
+
+
+def gemini_clip(text, lang, speaker):
+    """The expressive reading of one stretch, cached on disk like every clip: from the main model, else from the
+    first back-up that is not resting. Raises GeminiPass when none can read it."""
+    for model in GEMINI_MODELS:
+        try:
+            with open(_gemini_path(model, text, lang, speaker), "rb") as f:
+                return f.read()                 # a saved reading plays even while the voice is resting
+        except OSError:
+            pass
+    pcm, path = None, None
+    for model in GEMINI_MODELS:
+        if _rest_of(model)[0]:
+            continue
+        try:
+            got = trim(_ask_gemini(text, lang, speaker, model))
+        except GeminiPass:
+            continue                            # that model now rests; try the next
+        if _gemini_sane(got, text):             # (a reading that does not fit the text: the next model tries)
+            pcm, path = got, _gemini_path(model, text, lang, speaker)
+            break
+    if pcm is None:
+        raise GeminiPass("no Gemini voice could read it")
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    tmp = "%s.%d.tmp" % (path, threading.get_ident())
+    with open(tmp, "wb") as f:
+        f.write(pcm)
+    os.replace(tmp, path)
+    return pcm
+
+
+_YEAR = re.compile(r"(?<!\d)(1\d{3}|20\d{2})(?!\d)")
+
+
+def has_figures(text):
+    """Amounts, numbers, dates and codes stay with the standard voice; a plain year is fine."""
+    return bool(re.search(r"\d", _YEAR.sub("", text)))
 
 
 # Google's Chirp voices refuse a single sentence (text between full stops) that is too long: in Hindi, a sentence of about
@@ -683,12 +981,14 @@ def needs_translation(piece, privacy):
     return translatable(piece) and brain.tr_needed(brain.tr_template(piece, privacy)[0])
 
 
-def reading_plan(text, privacy, use_brain=False, translate=None):
+def reading_plan(text, privacy, use_brain=False, translate=None, voice_texts=None):
     """privacy: 'private' (on-Mac voice), 'masked' (wording to cloud, names and
     numbers built here), 'cloud' (everything to the cloud voice).
     translate: None, or a language in brain.TR_MODES (needs Masked or Cloud). The translation must already have been
     made (see translate_document), so what is read is exactly what the page shows.
-    text: one string, or a list of sentences read one after another."""
+    text: one string, or a list of sentences read one after another.
+    voice_texts: a list that receives, per stretch, (wording with its quotation marks, language, gap after) for the
+    expressive voice, or None for a stretch it cannot read."""
     plan = []
     all_pieces, broken = [], []
     for sentence in ([text] if isinstance(text, str) else text):
@@ -730,11 +1030,16 @@ def reading_plan(text, privacy, use_brain=False, translate=None):
             else:
                 plan.append(("gap", 500))
             plan.append(("gap", end_gap if end_gap in (120, LINE_GAP) else max(end_gap, SENTENCE_GAP)))
+            if voice_texts is not None:
+                voice_texts.append(None)
             continue
+        if voice_texts is not None:
+            voice_texts.append((director.spoken(parts, keep_quotes=True), lang, end_gap)
+                               if privacy == "cloud" and not foreign and not translated else None)
         if privacy == "private":
             plan.append(("clip", "text", director.spoken(parts), lang, "local"))
         elif privacy == "cloud":
-            plan.append(("clip", "markup", director.spoken(parts), lang, "cloud"))
+            plan.append(("clip", "markup", director.pause_marks(director.spoken(parts)), lang, "cloud"))
         else:
             for p in director.collapse_for_masking(parts):
                 if p["t"] == "text":
@@ -742,7 +1047,7 @@ def reading_plan(text, privacy, use_brain=False, translate=None):
                     if re.fullmatch(r"(?:\s*\[pause[^\]]*\]\s*)+", wording):
                         plan.append(("gap", 450))
                     elif re.search(r"\w", wording):
-                        plan.append(("clip", "markup", wording, lang, "cloud"))
+                        plan.append(("clip", "markup", director.pause_marks(wording), lang, "cloud"))
                     else:
                         plan.append(("gap", 140))
                 elif p["t"] == "name":
@@ -802,11 +1107,26 @@ def _read_aloud(text, privacy, speaker, use_brain=False, translate=None, announc
     if speaker not in FEMALE + MALE:
         raise SpeakError("Unknown voice.")
     check_language(translate, privacy)
-    plan = reading_plan(text, privacy, use_brain, translate or None)
+    voice_texts = []
+    plan = reading_plan(text, privacy, use_brain, translate or None, voice_texts)
     if translate and isinstance(announce, int) and 0 < announce < 1000:      # "Article 3." in the language being read
         code = brain.TR_LANGS[translate][0]
         words = director.announce(announce, code)
         plan = [("clip", "text", words, code, "cloud"), ("gap", 450)] + plan
+    _tl.voice = "standard"
+    if privacy == "cloud" and not translate and expressive_on() and isinstance(text, str) and not has_figures(text):
+        langs = {v[1] for v in voice_texts if v}
+        if voice_texts and all(voice_texts) and len(langs) == 1 and langs <= set(GEMINI_LANGS):
+            wording = ""
+            for i, (words, _, gap) in enumerate(voice_texts):
+                words = re.sub(r"\s*\[pause[^\]]*\]\s*", " ", words).strip()
+                wording += words + ("" if i + 1 == len(voice_texts) else "\n\n" if gap >= LINE_GAP else " ")
+            try:
+                pcm = gemini_clip(wording, langs.pop(), speaker)
+                _tl.voice = "expressive"
+                return wav_bytes(silence(120) + pcm + silence(200))
+            except GeminiPass:
+                _tl.voice = "resting" if gemini_resting() else "standard"
     return assemble(plan, speaker)
 
 
@@ -945,7 +1265,7 @@ def download_audio(units, privacy, speaker, use_brain=False, cues=None, music_ga
         if i + 1 < len(units):
             nxt = units[i + 1]
             gap = 1.0 if (u.get("head") or nxt.get("head")) else 0.85 if nxt.get("para") != u.get("para") else 0.34
-            t += gap
+            t += gap * GAPS.get(load_settings().get("pace"), 1.0)
     if cur:
         last = cue_of(units[-1])
         if last and last.get("outro") == "swell":
@@ -1596,6 +1916,10 @@ class Handler(BaseHTTPRequestHandler):
                 "guard": MONTHLY_GUARD,
                 "voices": {"female": FEMALE, "male": MALE},
                 "settings": load_settings(),
+                "expressive": {"key": bool(gemini_key()), "on": expressive_on(),
+                               "resting": int(gemini_rest_info()[0]), "why": gemini_rest_info()[1],
+                               "model": GEMINI_SHORT.get(gemini_model(), ""),
+                               "backup": gemini_model() not in (None, GEMINI_MODELS[0]), "today": gemini_today()},
                 "pronunciations": read_text(director.PRON_FILE),
                 "alwaysMask": read_text(director.NAMES_FILE),
             })
@@ -1748,13 +2072,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {"error": str(e), "code": e.code})
             except Exception as e:
                 return self._send(500, {"error": "Unexpected problem: %s" % e})
-            return self._send(200, audio, "audio/wav")
+            note = {"X-Orattrrr-Voice": getattr(_tl, "voice", "standard")}
+            if note["X-Orattrrr-Voice"] == "resting":
+                note["X-Orattrrr-Why"] = urllib.parse.quote(gemini_rest_info()[1])
+            return self._send(200, audio, "audio/wav", note)
         if self.path == "/api/key":
             key = (data.get("key") or "").strip()
             if len(key) < 20 or " " in key:
                 return self._send(400, {"error": "That does not look like an API key."})
-            if "." in key:                                  # a Gemini-only key: the voice and Vision refuse it
-                return self._send(400, {"error": "That looks like a Gemini key (it has dots in it). The Google voice and photo reader need a Google Cloud API key, which starts with “AIza”. Your saved key was not changed."})
+            if "." in key:                                  # a Gemini-only key: it serves the expressive narrator
+                save_gemini_key(key)
+                return self._send(200, {"ok": True, "gemini": True})
             save_key(key)
             return self._send(200, {"ok": True})
         if self.path == "/api/settings":
@@ -1809,7 +2137,8 @@ Handler._load_file = _load_file
 
 def main():
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
-    clear_downloads()                                   # anything left from last time (done after the port is ours)
+    if PORT == 4190:                                    # a second copy on another port leaves the first one's files
+        clear_downloads()                               # anything left from last time (done after the port is ours)
     print("Oratrr: http://localhost:%d%s" % (PORT, "  (test mode)" if FAKE else ""))
     try:
         server.serve_forever()

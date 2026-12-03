@@ -204,6 +204,43 @@ def _ask_google(body, key):
 
 
 server._ask_google = _ask_google
+
+
+def _gemini_voice_post(url, body, key, timeout):
+    """The expressive narrator (Gemini's voice), asked from the browser. Everything else about it is the Mac's own:
+    the order 3.8 Flash, 3.1 Flash, 2.5 Flash, each resting by itself, the checks on the reading, the saved clips and
+    the standard voice when none can read. (status, text); status 0 when Gemini could not be reached or was too slow."""
+    if TEST_VOICE:                                 # test mode: a higher hum than the standard voice's, nothing sent
+        asked = json.loads(body.decode("utf-8"))
+        words = asked["contents"][0]["parts"][0]["text"].split("## TRANSCRIPT", 1)[-1]
+        LOG.append({"geminiVoice": url.split("/models/")[-1].split(":")[0]})
+        hum = base64.b64decode(_tone(words)["audioContent"])
+        n = (len(hum) - 44) // 2
+        a = array.array("h", (int(2200 * math.sin(2 * math.pi * 294 * i / server.RATE) * min(1.0, i / 1200, (n - i) / 1200))
+                              for i in range(n)))
+        out = io.BytesIO()
+        with wave.open(out, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(server.RATE)
+            w.writeframes(a.tobytes())
+        return 200, json.dumps({"candidates": [{"content": {"parts": [{"inlineData": {
+            "mimeType": "audio/wav", "data": base64.b64encode(out.getvalue()).decode("ascii")}}]}}]})
+    from js import XMLHttpRequest
+    try:
+        x = XMLHttpRequest.new()
+        x.open("POST", url, False)
+        x.timeout = int(timeout * 1000)
+        x.setRequestHeader("Content-Type", "application/json; charset=utf-8")
+        x.setRequestHeader("x-goog-api-key", key)
+        x.send(body.decode("utf-8"))
+        return x.status, x.responseText
+    except Exception as e:                         # offline, blocked or timed out
+        return 0, str(e)
+
+
+server._gemini_post = _gemini_voice_post
+server.gemini_key = lambda: gemini_key() or ("test-voice-needs-no-key" if TEST_VOICE else "")
 _mac_read_key = server.read_key
 server.read_key = lambda: _mac_read_key() or ("test-voice-needs-no-key" if TEST_VOICE else "")
 
@@ -820,12 +857,14 @@ def _web_routes(method, path, headers, data):
             return _reply(400, {"error": "That does not look like a Gemini API key."})
         with open(GEMINI_FILE, "w", encoding="utf-8") as f:
             f.write(key)
+        server._gemini["rest"].clear()             # a new key: every voice model may try again
         return _reply(200, {"ok": True})
     if path == "/api/gemini-forget":
         try:
             os.remove(GEMINI_FILE)
         except OSError:
             pass
+        server._gemini["rest"].clear()
         return _reply(200, {"ok": True})
     if path == "/api/key-forget":
         try:

@@ -32,11 +32,11 @@ $("saveKey").addEventListener("click", () => setTimeout(paintFoot, 900));
 $("siteOrigin").textContent = location.origin + "/*";
 function paintFoot() { $("webKey").textContent = WEB.hasKey() ? "Your Google key is saved" : "Add your Google key"; }
 
-// ------------------------------------------------------------------ the Gemini key (optional): sorts photographed pages, checks amounts
+// ------------------------------------------------------------------ the Gemini key (optional): the expressive narrator, photos, translation
 async function paintGem() {
   try {
     const s = await (await fetch("/api/state")).json();
-    $("gemState").textContent = s.hasGemini ? "A Gemini key is saved in this browser. Photos are sorted by Gemini." : "No Gemini key: photographed pages are sorted by Orattrrr's own rules.";
+    $("gemState").textContent = s.hasGemini ? "A Gemini key is saved in this browser. Gemini narrates, sorts photos and translates." : "No Gemini key: the standard voice reads, and photographed pages are sorted by Orattrrr's own rules.";
     $("forgetGem").disabled = !s.hasGemini;
   } catch (e) {}
 }
@@ -44,11 +44,11 @@ $("saveGem").onclick = async () => {
   const key = $("gemKey").value.trim();
   if (!key) return;
   try { await post("/api/gemini-key", { key }); $("gemKey").value = ""; } catch (e) { $("gemState").textContent = e.message; return; }
-  paintGem();
+  paintGem(); if (typeof refreshState === "function") refreshState();
 };
 $("forgetGem").onclick = async () => {
   try { await post("/api/gemini-forget", {}); } catch (e) {}
-  paintGem();
+  paintGem(); if (typeof refreshState === "function") refreshState();
 };
 $("openSettings").addEventListener("click", () => setTimeout(paintGem, 300));
 paintFoot();

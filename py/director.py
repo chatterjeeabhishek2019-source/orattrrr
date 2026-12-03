@@ -1088,7 +1088,7 @@ def _izafat(m):
     return word + " " + link + " "
 
 
-def polish(text):
+def polish(text, keep_quotes=False):
     """Small repairs that stop a voice stumbling, without changing any words.
     - Urdu words in Hindi script often carry an apostrophe for the letter ain
       (मा’लूमात, तअ’ल्लुक़). A voice treats it as a break in the word; it is dropped.
@@ -1099,14 +1099,24 @@ def polish(text):
     - A trailing-off "..." becomes a real pause."""
     text = _AIN.sub("", text)
     text = _IZAFAT.sub(_izafat, text)
-    text = re.sub(r"[“”„\"]", "", text)
-    text = re.sub(r"(?<![A-Za-z%s])[‘’']|[‘’'](?![A-Za-z%s])" % (DEV, DEV), "", text)
+    if not keep_quotes:                   # the expressive voice keeps them: they tell it where the dialogue is
+        text = re.sub(r"[“”„\"]", "", text)
+        text = re.sub(r"(?<![A-Za-z%s])[‘’']|[‘’'](?![A-Za-z%s])" % (DEV, DEV), "", text)
     text = _ELLIPSIS_END.sub("", text)
     text = _ELLIPSIS_MID.sub(", [pause short] ", text)
     return text
 
 
-def spoken(parts):
+def pause_marks(text):
+    """A short pause after a semicolon, a colon and a dash, which the standard voice otherwise runs straight through.
+    (Not a colon inside a time such as 10:30, and never twice.)"""
+    text = re.sub(r"([;:])\s+(?!\[pause)", r"\1 [pause short] ", text)
+    text = re.sub(r"\s*[\u2014\u2013]\s*(?!\[pause)(?=\S)", ", [pause short] ", text)
+    text = re.sub(r"(?<=\w)\s+-\s+(?=\w)", ", [pause short] ", text)
+    return text
+
+
+def spoken(parts, keep_quotes=False):
     """The full sentence as it should be said, for an unmasked reading."""
     out = []
     for p in parts:
@@ -1120,7 +1130,7 @@ def spoken(parts):
             out.append(", " + item_words(p) + ", ")
         else:
             out.append(" " + item_words(p) + " ")
-    text = tidy(polish("".join(out))).rstrip(", ")
+    text = tidy(polish("".join(out), keep_quotes)).rstrip(", ")
     if text and text[-1] not in ".!?।:;,\"”')]":
         text += "।" if any("\u0900" <= c <= "\u097F" for c in text[-12:]) else "."
     return text
