@@ -28,6 +28,29 @@ def _overlap(a0, a1, b0, b1):
     return min(a1, b1) - max(a0, b0)
 
 
+def _subhead(text):
+    """A subheading inside a story: a short line in capitals ("MEGA MEETINGS", "'JUST A BUSINESS MEETING'")."""
+    t = text.strip().strip("'‘’\"“”")
+    return (2 <= len(t.split()) <= 5 and len(t) <= 32 and t.upper() == t and sum(c.isalpha() for c in t) >= 6
+            and not re.search(r"\d", t))
+
+
+def hyphen_join(left, right):
+    """Join text that ends in a hyphen at a line's end to the text that carries on. The hyphen goes when it only broke a
+    word ("compa-" "nies"); it stays when it joins two words ("Buffett-" "owned", "arena-" "sized", "second-most-"
+    "important"), which run together would read as one nonsense word."""
+    import director
+    m = re.search(r"([A-Za-z][A-Za-z'’-]*)-$", left)
+    r = re.match(r"[a-z]+", right)
+    if m and r:
+        a, b = m.group(1), r.group(0)
+        whole = (a + b).lower()
+        if not director._known(whole) and ("-" in a or (len(b) >= 4 and director._known(b) and len(a) >= 4
+                                                      and (director._known(a.lower()) or (a[:1].isupper() and b.endswith(("ed", "ing")))))):
+            return left + right
+    return left[:-1] + right
+
+
 def _join(lines):
     """Join the lines of one column into paragraphs."""
     if not lines:
@@ -42,7 +65,13 @@ def _join(lines):
         if prev is not None:
             gap = l["y"] - (prev["y"] + prev["h"])
             short_end = prev["w"] < width * 0.82 and prev["text"].rstrip()[-1:] in ".!?:\"”’"
-            new_para = gap > max(prev["h"], l["h"]) * 0.75 or short_end
+            new_para = gap > max(prev["h"], l["h"]) * 0.75 or short_end or _subhead(prev["text"]) or _subhead(text)
+            # A first line set in from the column's edge, after a line that ended a sentence or fell short.
+            i = lines.index(l)
+            nxt = lines[i + 1] if i + 1 < len(lines) else None
+            if (not new_para and nxt is not None and l["x"] - nxt["x"] > 0.005 and l["x"] - prev["x"] > 0.005
+                    and prev["text"].rstrip()[-1:] in ".!?,;\"”’" and text[:1] in "\"“‘'" + "ABCDEFGHIJKLMNOPQRSTUVWXYZ"):
+                new_para = True
         if new_para and cur:
             paras.append(cur)
             cur = ""
@@ -51,10 +80,13 @@ def _join(lines):
             i = lines.index(l)
             if i + 2 < len(lines) and min(l["x"], lines[i + 1]["x"]) - lines[i + 2]["x"] > 0.012:
                 cur = DROP_CAP
+            # A section opened under a subheading ("MEGA MEETINGS") with a large capital that was not read.
+            elif prev is not None and _subhead(prev["text"]):
+                cur = DROP_CAP
         if cur == DROP_CAP:
             cur += text
         elif cur.endswith("-") and text[:1].islower():
-            cur = cur[:-1] + text
+            cur = hyphen_join(cur, text)
         else:
             cur = (cur + " " + text).strip()
         prev = l
@@ -108,15 +140,17 @@ def _stacked_columns(lines):
             if l["y"] - p["y"] > 0.12:
                 break
             gap = l["y"] - (p["y"] + p["h"])
-            if gap < -0.4 * min(l["h"], p["h"]) or gap > 1.8 * max(l["h"], p["h"]):
+            # Large type (a standfirst) is read with boxes taller than its line spacing, so one line's box overlaps
+            # the next: what counts is that this line starts clearly lower, not that the boxes do not touch.
+            if l["y"] - p["y"] < 0.35 * min(l["h"], p["h"]) or gap > 1.8 * max(l["h"], p["h"]):
                 continue
             if _overlap(l["x"], l["x"] + l["w"], p["x"], p["x"] + p["w"]) < 0.5 * min(l["w"], p["w"]):
                 continue
             # (same left edge or same right edge: a column's lines line up on one side, never only half overlap)
             if min(abs(l["x"] - p["x"]), abs(l["x"] + l["w"] - p["x"] - p["w"])) > 0.02:
                 continue
-            if best is None or gap < best[0]:
-                best = (gap, j)
+            if best is None or l["y"] - p["y"] < best[0]:      # the line directly above
+                best = (l["y"] - p["y"], j)
         if best is not None:
             parent[find(i)] = find(best[1])
     comps = {}
@@ -262,8 +296,7 @@ def _text_from_columns(columns):
         joined = _join(col)
         # A sentence that runs on from the foot of one column to the top of the next.
         if paras and joined and paras[-1][-1:] not in ".!?:\"”’" and not joined[0].startswith(DROP_CAP):
-            sep = "" if paras[-1].endswith("-") else " "
-            paras[-1] = (paras[-1][:-1] if paras[-1].endswith("-") else paras[-1]) + sep + joined[0]
+            paras[-1] = hyphen_join(paras[-1], joined[0]) if paras[-1].endswith("-") else paras[-1] + " " + joined[0]
             joined = joined[1:]
         paras += joined
     return paras
@@ -272,13 +305,28 @@ def _text_from_columns(columns):
 def _mend(lines):
     """Justified text sometimes comes back as two pieces of one line. Put them together."""
     out = []
+
+    def one_measure(p, l):
+        """In a narrow column set justified, a line of two or three words is spread across the whole measure ("lowing
+        <wide space> meeting"), so its pieces lie far apart. They are one line if together they span no more than the full
+        lines just above or below them, which start where the first piece starts."""
+        right = l["x"] + l["w"]
+        for q in lines:
+            if q is p or q is l or not (0 < abs(q["y"] - p["y"]) < 2.2 * max(p["h"], q["h"])):
+                continue
+            if abs(q["x"] - p["x"]) < 0.006 and q["x"] + q["w"] >= right - 0.006 and q["w"] < 0.25:
+                return l["x"] - (p["x"] + p["w"]) < 0.4 * q["w"]
+        return False
     for l in sorted(lines, key=lambda l: (round(l["y"] / 0.004), l["x"])):
         p = out[-1] if out else None
         if (p and abs(p["y"] - l["y"]) < 0.4 * max(p["h"], l["h"])
-                and -0.012 <= l["x"] - (p["x"] + p["w"]) < 0.004      # touching, not a column gutter
-                and max(p["h"], l["h"]) / min(p["h"], l["h"]) < 1.3):
+                and ((-0.012 <= l["x"] - (p["x"] + p["w"]) < 0.004      # touching, not a column gutter
+                      and max(p["h"], l["h"]) / min(p["h"], l["h"]) < 1.3)
+                     # (a word without ascenders or descenders, "meeting" beside "lowing", gets a shorter box)
+                     or (0 <= l["x"] - (p["x"] + p["w"]) < 0.03 and max(p["h"], l["h"]) / min(p["h"], l["h"]) < 1.75
+                         and one_measure(p, l)))):
             p.update(text=p["text"] + " " + l["text"], w=l["x"] + l["w"] - p["x"],
-                     h=max(p["h"], l["h"]), y=min(p["y"], l["y"]))
+                     h=max(p["h"], l["h"]), y=min(p["y"], l["y"]), joined=True)
         else:
             out.append(dict(l))
     return out
@@ -288,8 +336,9 @@ def mended(lines):
     """The page's lines as the article splitter sees them (used for the optional AI tidy)."""
     # A short scrap touching the photo's left or right edge is the cut-off end of a line on
     # the neighbouring page.
-    out = _mend([dict(x, text=x["text"].strip()) for x in lines
-                 if x["text"].strip() and not (len(x["text"].strip()) < 15 and (x["x"] < 0.004 or x["x"] + x["w"] > 0.996))])
+    # (Pieces are joined first: the last word of a justified line in the page's outer column also touches the edge.)
+    out = [x for x in _mend([dict(x, text=x["text"].strip()) for x in lines if x["text"].strip()])
+           if x.pop("joined", False) or not (len(x["text"]) < 15 and (x["x"] < 0.004 or x["x"] + x["w"] > 0.996))]
     out.sort(key=lambda x: (x["y"], x["x"]))
     return out
 
@@ -400,23 +449,45 @@ def _find_headlines(lines):
 
     groups = []
     for l in heads:
-        joined = False
+        fits = []
         for g in groups:
-            # tall display type has boxes that overlap a little line to line (the box of big letters includes ascenders)
-            close = -(0.45 if min(l["h"], g["last_h"]) >= 0.025 else 0.3) * l["h"] <= l["y"] - g["y1"] < max(l["h"], g["last_h"]) * 0.5
+            # tall display type has boxes that overlap a little line to line (the box of big letters includes ascenders);
+            # a standfirst in medium type can overlap by more than half a line, so a line that starts clearly lower
+            # than the group's last line also counts as the next line
+            close = (-(0.45 if min(l["h"], g["last_h"]) >= 0.025 else 0.3) * l["h"] <= l["y"] - g["y1"]
+                     or l["y"] - g["last_y"] >= 0.35 * min(l["h"], g["last_h"])) \
+                and l["y"] - g["y1"] < max(l["h"], g["last_h"]) * 0.5 and l["y"] > g["last_y"]
             ratio = max(l["h"], g["last_h"]) / min(l["h"], g["last_h"])
             # Lines of one headline are near enough the same size; in a photo taken at an
             # angle, big type lower down the page measures noticeably bigger.
             similar = ratio < 1.38 or (ratio < 1.9 and min(l["r"], g["r"]) >= 2.0)
             lined_up = _overlap(g["x0"], g["x1"], l["x"], l["x"] + l["w"]) > 0.3 * min(g["x1"] - g["x0"], l["w"])
             if close and similar and lined_up:
-                g.update(x0=min(g["x0"], l["x"]), x1=max(g["x1"], l["x"] + l["w"]), y1=l["y"] + l["h"],
-                         last_h=l["h"], h=max(g["h"], l["h"]), text=g["text"] + " " + l["text"])
-                joined = True
-                break
-        if not joined:
-            groups.append({"x0": l["x"], "x1": l["x"] + l["w"], "y0": l["y"], "y1": l["y"] + l["h"],
-                           "h": l["h"], "last_h": l["h"], "r": l["r"], "text": l["text"], "lines": []})
+                fits.append(g)
+        if fits:
+            g = min(fits, key=lambda g: l["y"] - g["last_y"])       # the group whose last line is directly above
+            g.update(x0=min(g["x0"], l["x"]), x1=max(g["x1"], l["x"] + l["w"]), y1=max(g["y1"], l["y"] + l["h"]),
+                     last_h=l["h"], last_y=l["y"], h=max(g["h"], l["h"]), text=g["text"] + " " + l["text"])
+            g["_m"].append(l)
+        else:
+            groups.append({"x0": l["x"], "x1": l["x"] + l["w"], "y0": l["y"], "y1": l["y"] + l["h"], "last_y": l["y"],
+                           "h": l["h"], "last_h": l["h"], "r": l["r"], "text": l["text"], "lines": [], "_m": [l]})
+    # A standfirst whose lines measured unevenly: every other line came out tall enough to count as headline type and the
+    # ones between did not ("Lounge explores ... survive beyond" read apart from "As biennales multiply ... events in").
+    # A body line level with the group's left edge, of the group's size, lying among or just over its lines, is one of them.
+    for g in groups:
+        m = g.pop("_m")
+        if len(m) < 2:
+            continue
+        mh = statistics.median(x["h"] for x in m)
+        mine = [l for l in body if abs(l["x"] - g["x0"]) < 0.02 and g["y0"] - 0.6 * mh <= l["y"] <= g["y1"] - 0.3 * mh
+                and max(l["h"], mh) / min(l["h"], mh) < 1.38 and l["w"] <= 1.1 * (g["x1"] - g["x0"])]
+        if not mine:
+            continue
+        ids = {id(l) for l in mine}
+        body = [l for l in body if id(l) not in ids]
+        m = sorted(m + mine, key=lambda x: x["y"])
+        g.update(text=" ".join(x["text"] for x in m), y0=min(g["y0"], m[0]["y"]), x1=max(g["x1"], max(x["x"] + x["w"] for x in m)))
     return groups, body, bylines
 
 
@@ -444,11 +515,32 @@ def _drop_unions(lines):
     return [l for i, l in enumerate(lines) if i not in drop]
 
 
+def _drop_echoes(lines):
+    """A second, thinner reading of part of a line, laid over that line ("compicte the last day o" over "Right after we
+    complete the last day of"; "2024: Be" over "2024: Berkshire's market value..."). It would be read twice."""
+    import difflib
+    drop = set()
+    for i, l in enumerate(lines):
+        mid = l["y"] + l["h"] / 2
+        for j, p in enumerate(lines):
+            if i == j or j in drop or p["w"] <= l["w"] or not (p["y"] - 0.001 <= mid <= p["y"] + p["h"] + 0.001):
+                continue
+            if l["x"] < p["x"] - 0.01 or l["x"] + l["w"] > p["x"] + p["w"] + 0.01:
+                continue
+            a, b = l["text"].strip().lower(), p["text"].strip().lower()
+            got = sum(m.size for m in difflib.SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks())
+            if len(a) >= 4 and got >= 0.75 * len(a):
+                drop.add(i)
+                break
+    return [l for i, l in enumerate(lines) if i not in drop]
+
+
 def cleaned(lines, colour_map=None):
     """The page's lines ready for splitting: picture text, captions and credits removed
     first, then pieces of one line joined."""
     lines = [dict(l) for l in lines if l["text"].strip()]
     lines = _drop_unions(lines)
+    lines = _drop_echoes(lines)
     if colour_map:
         lines, _ = remove_picture_text(lines, colour_map)
     # Cover lettering glued to the end of a text line after a hyphen ("...Liter-A DITA F").
@@ -479,12 +571,272 @@ def cleaned(lines, colour_map=None):
     return mended(lines)
 
 
+RECAP_LABELS = {"WHAT", "WHERE", "HOW", "WHY", "WHEN", "WHO"}
+_DATED = re.compile(r"^(\d{4}(?:\s*[-–]\s*\d{4})?|\d{1,2}\s+[A-Z][a-z]+\s+\d{4}|[A-Z][a-z]+\s+\d{4})\s*:\s*\S")
+
+
+def _band(lines, cx, half, y0, y1, max_w):
+    return [l for l in lines if abs(l["x"] + l["w"] / 2 - cx) <= half and y0 <= l["y"] <= y1 and l["w"] <= max_w]
+
+
+def take_boxes(lines):
+    """Boxes set into a story that are not the story. Returns (lines left, box items).
+
+    - A recap box ("mint SHORT STORY": WHAT / WHERE / HOW, each with a sentence or two) restates the story in brief. It is
+      not read: its sentences were being spliced into the story's columns, and its labels made it look like an article.
+    - A timeline box ("Investing legacy": a heading, a line of introduction, then dated entries such as "1965: Takes
+      over..." and "1 January 2026: ...") is taken out of the story and becomes an item of its own, read after it as a
+      short summary followed by the entries.
+    - A source credit ("Source: Reuters") under a chart or graphic is not read."""
+    if len(lines) < 30:
+        return lines, []
+    body_w = statistics.median(l["w"] for l in lines if len(l["text"]) >= 20) if lines else 0.15
+    out, items, drop = list(lines), [], set()
+
+    # Recap box: two or more of the labels, stacked in one narrow column.
+    labels = [l for l in out if l["text"].strip().upper() in RECAP_LABELS and l["text"].strip().isupper()]
+    for lab in labels:
+        stack = [m for m in labels if abs((m["x"] + m["w"] / 2) - (lab["x"] + lab["w"] / 2)) < 0.03
+                 and abs(m["y"] - lab["y"]) < 0.25]
+        if len(stack) < 2 or id(lab) in drop:
+            continue
+        cx = statistics.median(m["x"] + m["w"] / 2 for m in stack)
+        half = 0.9 * body_w / 2 + 0.01
+        top = min(m["y"] for m in stack)
+        bottom = max(m["y"] for m in stack)
+        # the box's own lines run on below its last label, in its narrow measure, until the story's full-width lines resume
+        inside = sorted(_band(out, cx, 0.09, top - 0.04, 1.0, 1.0), key=lambda l: l["y"])
+        end = bottom
+        for l in inside:
+            if l["y"] <= bottom:
+                continue
+            if l["w"] >= 0.88 * body_w or l["y"] - end > 0.03:
+                break
+            end = l["y"]
+        for l in _band(out, cx, half, top - 0.04, end + 0.002, 0.88 * body_w):
+            drop.add(id(l))
+    out = [l for l in out if id(l) not in drop]
+
+    # Timeline box: four or more dated entries, set flush left at one edge.
+    dated = [l for l in out if _DATED.match(l["text"].strip())]
+    used = set()
+    for d in sorted(dated, key=lambda l: l["y"]):
+        if id(d) in used:
+            continue
+        col = sorted([m for m in dated if abs(m["x"] - d["x"]) < 0.015 and 0 <= m["y"] - d["y"] < 0.4],
+                     key=lambda l: l["y"])
+        if len(col) < 4:
+            continue
+        x0 = min(m["x"] for m in col)
+        same_edge = sorted([l for l in out if abs(l["x"] - x0) < 0.015 and col[0]["y"] - 0.05 <= l["y"] <= col[-1]["y"] + 0.04],
+                           key=lambda l: l["y"])
+        # the box: from its heading (just above the first entry) to the last entry's last line
+        first, last = col[0], col[-1]
+        head = [l for l in same_edge if l["y"] < first["y"]]
+        chain, y = [], first["y"]
+        for l in reversed(head):
+            if y - (l["y"] + l["h"]) > 0.02:
+                break
+            chain.insert(0, l)
+            y = l["y"]
+        tail, y = [], last["y"] + last["h"]
+        for l in same_edge:
+            if l["y"] <= last["y"]:
+                continue
+            if l["y"] - y > 0.012 or _DATED.match(l["text"].strip()):
+                break
+            tail.append(l)
+            y = l["y"] + l["h"]
+        box = chain + [l for l in same_edge if first["y"] <= l["y"] <= last["y"]] + tail
+        used.update(id(l) for l in box)
+        title, intro = "", []
+        for l in chain:
+            if not title and l["text"].strip()[-1:] not in ".:" and len(l["text"]) <= 40:
+                title = l["text"].strip()
+            else:
+                intro.append(l["text"].strip())
+        entries = []
+        for l in box[len(chain):]:
+            t = l["text"].strip()
+            if _DATED.match(t) or not entries:
+                entries.append(t)
+            elif entries[-1].endswith("-") and t[:1].islower():
+                entries[-1] = entries[-1][:-1] + t
+            else:
+                entries[-1] += " " + t
+        when = [_DATED.match(e).group(1) for e in entries]
+        what = " ".join(intro).rstrip(":. ")
+        what = (what[:1].lower() + what[1:]) if what else "a timeline"
+        summary = "In brief: %s, %d entries in all, from %s to %s." % (what, len(entries), when[0], when[-1])
+        items.append({"title": title or "Timeline", "paras": [summary] + [e if e[-1:] in ".!?" else e + "." for e in entries],
+                      "lines": box})
+    out = [l for l in out if id(l) not in used]
+    out = [l for l in out if not re.match(r"^(Source|Sources|Data)\s*:\s*\S.{0,40}$", l["text"].strip())]
+    return out, items
+
+
+def director_known(word):
+    import director
+    return director._known(word.lower().strip(".,;:'\"’”"))
+
+
+def _tints(lines, colour_map):
+    """How coloured the paper is under each line (0-9, the median of the colour map's cells), by id."""
+    W, H, colour = colour_map["w"], colour_map["h"], colour_map["colour"]
+    out = {}
+    for l in lines:
+        cells = [int(colour[y * W + x])
+                 for y in range(max(0, int(l["y"] * H)), min(H, int((l["y"] + l["h"]) * H) + 1))
+                 for x in range(max(0, int(l["x"] * W)), min(W, int((l["x"] + l["w"]) * W) + 1))]
+        out[id(l)] = statistics.median(cells) if cells else 0
+    return out
+
+
+def take_tinted_boxes(lines, colour_map):
+    """A sidebar printed on a tinted panel ("Reaching out to the youth", on a beige box set into a long feature, Mint
+    Lounge 5 Dec 2026) is a short piece of its own. Its heading was being taken for the headline of the story's later
+    columns, and its sentences were spliced into the story. Returns (lines left, box items), each item
+    {"title", "paras", "lines"}; the item is read after the story, like the timeline box (take_boxes).
+
+    Runs on the page's lines BEFORE cleaned(): the tinted panel looks like a picture to picture_mask, which would drop
+    some of its lines as text printed inside a photograph."""
+    if not colour_map or not colour_map.get("colour") or len(lines) < 30:
+        return lines, []
+    tint = _tints(lines, colour_map)
+    paper = statistics.median(tint.values())
+    if paper > 1:                                     # the whole page is coloured (salmon newsprint, a tinted scan)
+        return lines, []
+    marked = sorted((l for l in lines if tint[id(l)] >= paper + 2 and len(l["text"].strip()) >= 3), key=lambda l: l["y"])
+    runs = []
+    for l in marked:
+        for r in runs:
+            x0, x1 = min(m["x"] for m in r), max(m["x"] + m["w"] for m in r)
+            if (_overlap(x0, x1, l["x"], l["x"] + l["w"]) > 0.6 * min(l["w"], x1 - x0)
+                    and l["y"] - max(m["y"] + m["h"] for m in r) < 0.03):
+                r.append(l)
+                break
+        else:
+            runs.append([l])
+    out, items = list(lines), []
+    for run in runs:
+        x0, x1 = min(m["x"] for m in run), max(m["x"] + m["w"] for m in run)
+        if len(run) < 8 or x1 - x0 > 0.45 or sum(len(m["text"].strip()) >= 15 for m in run) < 0.6 * len(run):
+            continue
+        y0, y1 = min(m["y"] for m in run), max(m["y"] + m["h"] for m in run)
+        body_h = statistics.median(m["h"] for m in run)
+        inside = [l for l in out if x0 - 0.012 <= l["x"] + l["w"] / 2 <= x1 + 0.012 and l["w"] <= x1 - x0 + 0.03
+                  and y0 - 0.004 <= l["y"] + l["h"] / 2 <= y1 + 0.004]
+        # the box's heading may sit on paler paper just above its first tinted line, in bigger type
+        top = y0
+        for l in sorted((l for l in out if l not in inside and x0 - 0.012 <= l["x"] + l["w"] / 2 <= x1 + 0.012
+                         and l["w"] <= x1 - x0 + 0.03 and y0 - 0.07 <= l["y"] < y0), key=lambda l: -l["y"]):
+            if top - (l["y"] + l["h"]) > 0.025 or l["h"] < 1.25 * body_h:
+                break
+            inside.append(l)
+            top = l["y"]
+        inside.sort(key=lambda l: (l["y"], l["x"]))
+        body = [dict(l) for l in inside]
+        # A large first letter: read on a line of its own ("G"), or glued to the line beside it ("Gone-time events" for
+        # "one-time events", with "iven that biennales" alongside). It goes back on the first line that lost it.
+        cap, first, donor = "", None, None
+        for l in body[:8]:
+            t = l["text"].strip()
+            beside = [b for b in body[:8] if b is not l and abs(b["y"] - l["y"]) < 0.8 * max(b["h"], l["h"])
+                      and b["x"] > l["x"] and b["text"].strip()[:1].islower()]
+            if len(t) == 1 and t.isupper():
+                cap = t
+                body.remove(l)
+                break
+            m = re.match(r"([A-Z])([a-z].*)$", t)
+            if m and beside:
+                cap, l["text"], l["h"], donor = m.group(1), m.group(2), min(b["h"] for b in beside), l
+                break
+        head = []
+        for l in body:                                # the heading: the lines in big type at the top
+            if l["h"] < 1.3 * body_h or len(head) == 3:
+                break
+            head.append(l)
+        body = [l for l in body if l not in head]
+        if cap:
+            first = min((b for b in body if b["text"].strip()[:1].islower() and b is not donor),
+                        key=lambda b: (b["y"], b["x"]), default=None)
+            if first is not None:
+                t = first["text"].strip()
+                # the edge of the big letter is often read as one more letter: "liven" beside a "G" is "Given"
+                if not director_known(cap + t.split()[0]) and len(t.split()[0]) > 2 and director_known(cap + t.split()[0][1:]):
+                    t = t[1:]
+                first["text"] = cap + t
+                body.remove(first)
+                body.insert(0, first)
+        body = mended(body)
+        if first is not None:                         # mended() sorts by position; the line given back its capital leads
+            lead = next((b for b in body if b["text"].startswith(first["text"][:12])), None)
+            if lead is not None:
+                body.remove(lead)
+                body.insert(0, lead)
+        paras = [p.replace(DROP_CAP, "") for p in _join(body)]
+        # A sidebar has a heading of its own. Without one, a tinted run is more likely the shadow of a fold, a photo
+        # behind text or an advert's panel, and the page is left to be read as before.
+        if not paras or not head:
+            continue
+        title = " ".join(l["text"].strip() for l in head)
+        drop = {id(l) for l in inside}
+        out = [l for l in out if id(l) not in drop]
+        items.append({"title": title, "paras": paras, "lines": [l for l in inside if l not in head]})
+    return out, items
+
+
+def _box_articles(boxes):
+    """take_boxes / take_tinted_boxes items, in the shape of split()'s articles."""
+    arts = []
+    for b in boxes:
+        cols = [[{k: l[k] for k in ("text", "x", "y", "w", "h", "c") if k in l} for l in col] for col in _columns(b["lines"])]
+        arts.append({"title": b["title"], "paras": b["paras"], "columns": cols, "front": 1, "box": True})
+    return arts
+
+
+def drop_wide_captions(lines):
+    """A caption set across the foot of a wide photograph, in one long line of ordinary-sized type, with the story's
+    columns starting below it. Not part of any column, it was read as the top of the column under it, mid-sentence
+    ("...as Buffett's reputation on Wall Street Buffett's attention to showmanship... grew.")."""
+    if len(lines) < 40:
+        return lines
+    body = [l for l in lines if len(l["text"]) >= 20]
+    col_w = statistics.median(l["w"] for l in body) if body else 0.15
+    body_h = statistics.median(l["h"] for l in lines)
+    keep = []
+    for l in lines:
+        if l["w"] >= 2.6 * col_w and l["h"] < 1.7 * body_h and l["text"].strip()[-1:] in ".!?”\"":
+            above = [p for p in lines if p is not l and 0 <= l["y"] - (p["y"] + p["h"]) < 0.02
+                     and _overlap(p["x"], p["x"] + p["w"], l["x"], l["x"] + l["w"]) > 0.3 * l["w"]]
+            starts = {round(p["x"] / col_w) for p in lines if 0 < p["y"] - l["y"] < 0.05 and p["w"] >= 0.8 * col_w
+                      and l["x"] - 0.02 <= p["x"] <= l["x"] + l["w"]}
+            if not above and len(starts) >= 2:
+                continue
+        keep.append(l)
+    return keep
+
+
 def split(lines, colour_map=None, rules=None, min_articles=2):
     """rules: the printed horizontal rules on the page (rules.py), when the page image is available.
     A headline does not own text that lies beyond a rule when another headline sits below that rule."""
+    lines, tinted = take_tinted_boxes([dict(l) for l in lines if l["text"].strip()], colour_map)
     lines = cleaned(lines, colour_map)
     if len(lines) < 10:
         return None
+    lines, boxes = take_boxes(lines)
+    boxes = tinted + boxes
+    lines = drop_wide_captions(lines)
+    # (a box is not a headline: with the box taken out, a page that is the rest of a long story has none, and is read
+    # by continuation(), which takes the box out again in the same way)
+    result = _split(lines, rules, max(1, min_articles - len(boxes) + len(tinted)))
+    if result is None or not boxes:
+        return result
+    result["articles"] += _box_articles(boxes)
+    return result
+
+
+def _split(lines, rules, min_articles):
     groups, body, bylines = _find_headlines(lines)
     groups, body = drop_chart_titles(groups, body)
     body = drop_key_numbers(body)
@@ -835,7 +1187,9 @@ def continuation(lines, colour_map=None):
     """A page that carries on an article begun elsewhere has no headline, so it cannot be split by headline. It is
     one run of text: read column by column, leaving out the running head and foot, the picture credits and any
     lettering set large (a name on a shirt in a photograph). Returns the same shape as split(), with one article
-    marked as continued, or None when the page holds too little text to be a page of an article."""
+    marked as continued, or None when the page holds too little text to be a page of an article.
+    A tinted sidebar on the page (take_tinted_boxes) is not part of the run: it follows as an item of its own."""
+    lines, tinted = take_tinted_boxes([dict(l) for l in lines if l["text"].strip()], colour_map)
     lines = cleaned(lines, colour_map)
     if len(lines) < 25:
         return None
@@ -852,7 +1206,8 @@ def continuation(lines, colour_map=None):
     side = [c for c in columns if c not in main]
     paras = _text_from_columns(main) + [p for c in side for p in _join(c)]
     cols = [[{k: l[k] for k in ("text", "x", "y", "w", "h", "c") if k in l} for l in col] for col in main]
-    return {"header": [], "articles": [{"title": "Continued", "paras": paras, "columns": cols, "front": 0, "continued": True}]}
+    return {"header": [], "articles": [{"title": "Continued", "paras": paras, "columns": cols, "front": 0, "continued": True}]
+            + _box_articles(tinted)}
 
 
 def from_numbers(lines, numbers):
@@ -892,9 +1247,10 @@ CREDIT = re.compile(r"(?i)\b(?:i?stock\s?photo|shutterstock|getty\s*images|for\s
                     r"file\s+photo|photo\s*:|image\s*:|courtesy\b)")
 
 
-def _blocks(body, tol=0.012):
+def _blocks(body, tol=0.012, overlap=0.0):
     """Runs of consecutive lines in one column: each starts a little below the last and is aligned with
-    it on the left or the centre. Returns lists of lines."""
+    it on the left or the centre. Returns lists of lines. overlap: how far (in line heights) a line's box may reach into
+    the one above (large type photographed at an angle comes back in boxes taller than its lines)."""
     used, out = set(), []
     for l in sorted(body, key=lambda l: (l["y"], l["x"])):
         if id(l) in used:
@@ -903,7 +1259,7 @@ def _blocks(body, tol=0.012):
         used.add(id(l))
         while True:
             last = run[-1]
-            nxt = [p for p in body if id(p) not in used and 0 <= p["y"] - (last["y"] + last["h"]) < 1.2 * last["h"]
+            nxt = [p for p in body if id(p) not in used and -overlap * last["h"] <= p["y"] - (last["y"] + last["h"]) < 1.2 * last["h"]
                    and p["y"] > last["y"] and p["w"] <= 1.6 * last["w"]      # a much wider line starts something else
                    and (abs(p["x"] - last["x"]) < tol
                                               or abs((p["x"] + p["w"] / 2) - (last["x"] + last["w"] / 2)) < tol)]
@@ -1025,7 +1381,7 @@ def drop_floating_text(body):
         return body
     typical = statistics.median(l["w"] for l in body)
     drop = set()
-    for run in _blocks(body, 0.008):
+    for run in _blocks(body, 0.008, overlap=0.3):
         if len(run) >= 3:
             centres = [l["x"] + l["w"] / 2 for l in run]
             lefts = [l["x"] for l in run]
@@ -1051,7 +1407,8 @@ def drop_floating_text(body):
             continue
         # A picture is text-free space; the detector may not see every picture (white plates, pale
         # drawings), so a wide open space above a narrow block is a caption too.
-        if narrow and (picture or space >= 0.08) and open_above and len(text) >= 15:
+        # (text that opens mid-sentence, in lower case, carries on from the column before: never a caption)
+        if narrow and (picture or space >= 0.08) and open_above and len(text) >= 15 and not text.strip()[:1].islower():
             drop.update(id(l) for l in run)                       # a caption under a picture
     return [l for l in body if id(l) not in drop]
 

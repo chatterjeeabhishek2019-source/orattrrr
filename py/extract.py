@@ -91,19 +91,27 @@ def sentences(paragraph):
 # "₹?" and the reader says "amount unclear" instead of a figure that may be wrong.
 _PRICE_WORD = re.compile(r"(?i)\b(?:priced|prices?|costs?|costing|worth|upwards\s+of|starting\s+at|affair\s+at|"
                          r"fees?|charges?|charged|pay(?:ing)?|paid|spen[dt]|spending|bill|budget|"
-                         r"menu\s+at|meal\s+at)\b(?:\W+\w+){0,3}?\W*$")
+                         r"menu\s+at|meal\s+at|tickets?|passe?s?|fares?|admission|entry|subscriptions?|"
+                         r"rent|salary|stipend|grants?)\b(?:\W+\w+){0,3}?\W*$")
 _FIGURE = re.compile(r"(?<![\w\u20b9$.,])([TKtkIl]?)(\d{1,3}(?:,\d{2,3})+)(?!\d|,\d)")
+# A price of four or more digits set without thousands commas ("priced at 2100", where the print says "₹100" and the sign
+# came back as a 2). Three digits ("priced at 450") cannot hide a sign read as a digit.
+_BARE = re.compile(r"(?<![\w\u20b9$.,/:\-])([TKtkIl]?)(\d{4,6})(?![\d%]|[.,]\d|\s*(?:per\s*cent|percent)\b)")
 _SIGNED = re.compile(r"(?i)(?:\u20b9|rs\.?|inr|rupees?|\$|usd|us\$|eur|\u00a3)\s*$")
+_WHEN = re.compile(r"(?i)\b(?:in|since|until|till|by|year|years|from|during|around|circa|c\.)\s*$")
 
 
 def mark_unclear_amounts(text):
-    """Mark prices that follow a price word but carry no currency sign: ₹?14,550."""
-    def mark(m):
+    """Mark prices that follow a price word but carry no currency sign: ₹?14,550, ₹?2100."""
+    def mark(m, bare=False):
         before = text[max(0, m.start() - 40):m.start()]
         if _SIGNED.search(before) or not _PRICE_WORD.search(before):
             return m.group(0)
+        if bare and _WHEN.search(before):
+            return m.group(0)                 # "fees went up in 2019": a year, not a price
         return "\u20b9?" + m.group(2)
-    return _FIGURE.sub(mark, text)
+    text = _FIGURE.sub(mark, text)
+    return _BARE.sub(lambda m: mark(m, True), text)
 
 
 def build(title, source, blocks, notes=None):
@@ -154,7 +162,8 @@ def article_document(title, source, pages, splits, notes):
             n = len(articles)
             articles.append({"title": a["title"], "page": p["page"], "columns": a.get("columns") or [], "front": a.get("front") or 0,
                              "verified": False,
-                             **({"continued": True} if a.get("continued") else {})})
+                             **({"continued": True} if a.get("continued") else {}),
+                             **({"box": True} if a.get("box") else {})})
             if not a.get("continued"):
                 blocks.append((p["page"], True, a["title"], n, True))
             for para in a["paras"]:
@@ -205,7 +214,54 @@ def _readable(line, page_px):
     # A short line of capitalised words is most likely a name (a writer's byline), which
     # no word list will recognise.
     parts = line["text"].split()
-    return 2 <= len(parts) <= 4 and all(re.fullmatch(r"[A-Z][A-Za-z.'’]+", w) for w in parts)
+    # (a middle initial, as in "Kevin T Dugan", counts as one of the words)
+    return (2 <= len(parts) <= 4 and all(re.fullmatch(r"[A-Z][A-Za-z.'’]+|[A-Z]\.?", w) for w in parts)
+            and sum(len(w) > 2 for w in parts) >= 2)
+
+
+def _column_tail(line, lines, page_px):
+    """A short scrap the recogniser was only half sure of ('Buffett."', 'is,"') that sits directly under a clearly read line
+    of the same column is the end of that paragraph or the start of the next line, not noise: a name or a lone short word
+    simply is not in the word list. Dropping it cut quotes short ("people think Warren")."""
+    text = line["text"].strip()
+    if line.get("c", 1) < 0.4 or not text or len(text.split()) > 4 or len(text) > 30:
+        return False
+    if page_px and line["h"] * page_px < 13:
+        return False
+    if not re.search(r"[A-Za-z]{2,}", text):
+        return False
+    for p in lines:
+        if p is line or p.get("c", 1) < 0.6 or p["w"] < 0.08 or len(p["text"].strip()) < 20:
+            continue
+        # (same size of type as the line above: a taller box is a garbled reading around a large capital, "B forthe cur")
+        if (abs(p["x"] - line["x"]) < 0.013 and 0 < line["y"] - p["y"] <= 1.6 * max(p["h"], line["h"]) + 0.002
+                and line["h"] <= 1.35 * p["h"]):
+            # a closing double quote read as two asterisks ('Buffett.**')
+            line["text"] = re.sub(r"\*\*$", "”", text)
+            return True
+    return False
+
+
+def _split_at_bars(lines):
+    """Two neighbouring columns read as one line, with the printed column rule between them read as "|"
+    ("1996 gathering at the Holiday Inn | tions. While some..."). Cut it at the bar; each piece's position is
+    estimated from its share of the characters."""
+    if len(lines) < 12:
+        return lines
+    widths = sorted(l["w"] for l in lines)
+    typical = widths[len(widths) // 2]
+    out = []
+    for l in lines:
+        parts = [s.strip() for s in re.split(r"\s+\|\s+", l["text"])]
+        if len(parts) < 2 or l["w"] < 1.5 * typical or any(len(s) < 4 for s in parts):
+            out.append(l)
+            continue
+        total, at = len(l["text"]), 0
+        for s in parts:
+            start = l["text"].find(s, at)
+            out.append(dict(l, text=s, x=l["x"] + l["w"] * start / total, w=l["w"] * len(s) / total))
+            at = start + len(s)
+    return out
 
 
 def looks_garbled(text):
@@ -326,7 +382,8 @@ def load_file(path, name):
             lines = p.get("lines") or []
             # The recogniser says how sure it is of each line. Unsure lines are text too
             # small or blurred to read; reading them aloud would be nonsense.
-            good = [l for l in lines if _readable(l, p.get("px") or 0)]
+            lines = p["lines"] = _split_at_bars(lines)
+            good = [l for l in lines if _readable(l, p.get("px") or 0) or _column_tail(l, lines, p.get("px") or 0)]
             total += len(lines)
             unreadable += len(lines) - len(good)
             if len(good) < len(lines):
@@ -358,9 +415,13 @@ def load_file(path, name):
                          "as a Document." % (unreadable, total, size))
         # Small print that was "read" can still be wrong. Many words that match no real word, together with
         # small type, mean the photo does not show enough detail.
-        words = [w for p in pages for l in (p.get("lines") or []) for w in re.findall(r"[A-Za-z]{4,}", l["text"])]
+        # (Names, in capitals, and halves of words broken at a line's end are not misreadings: on a page about Buffett,
+        # Berkshire and Omaha they alone made a sharp photo look 16% unreadable.)
+        words = [w for p in pages for l in (p.get("lines") or [])
+                 for w in re.findall(r"(?<![\w'’-])[A-Za-z]{4,}(?![\w'’-])", l["text"].rstrip("-"))
+                 if not l["text"].rstrip().endswith(w + "-")]
         if scanned and len(words) >= 200:
-            odd = sum(1 for w in words if not director._known(w.lower())) / len(words)
+            odd = sum(1 for w in words if not w[:1].isupper() and not director._known(w.lower())) / len(words)
             heights = [l["h"] * p["px"] for p in pages if p.get("px") for l in (p.get("lines") or [])]
             tall = statistics.median(heights) if heights else 0
             if odd >= 0.15 and not (unreadable >= 4 and unreadable >= 0.2 * total):

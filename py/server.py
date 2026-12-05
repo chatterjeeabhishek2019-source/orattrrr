@@ -352,7 +352,14 @@ GEMINI_PACE = {
                "a clear pause.",
     "brisk": "brisk and lively, every word still clear. Short pauses at commas, clear ones at full stops.",
 }
-_gemini = {"rest": {}, "lock": threading.Lock()}     # model, or "*" for the key itself -> (rest until, why)
+_gemini = {"rest": {}, "lock": threading.Lock(),    # model, or "*" for the key itself -> (rest until, why)
+           "docs": {}}                               # document being read -> index of the model it reads with now
+# One voice per document (5 Dec 2026): a listener heard 3.8 Flash, then 3.1, then 3.8 again inside one article, because
+# a model rested for a minute and came back, and because saved clips of any model were played. Now a document keeps the
+# model it started with; it steps down only when that model cannot go on (its daily allowance is used up, the key is
+# refused, it keeps failing) and never steps back up while that document is being read. A per-minute limit is waited
+# out on the same model rather than switching voice. Only one or two readings are asked of Google at a time.
+GEMINI_SLOTS = threading.BoundedSemaphore(2)
 
 
 class GeminiPass(Exception):
@@ -500,8 +507,9 @@ def _ask_gemini(text, lang, speaker, model=GEMINI_MODELS[0]):
                              "speechConfig": {"languageCode": GEMINI_LANGS[lang][1],
                                               "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": speaker}}}},
     }).encode("utf-8")
-    for attempt in range(2):
-        status, reply = _gemini_post(GEMINI_ENDPOINT % model, body, gemini_key(), GEMINI_TIMEOUT)
+    for attempt in range(4):
+        with GEMINI_SLOTS:
+            status, reply = _gemini_post(GEMINI_ENDPOINT % model, body, gemini_key(), GEMINI_TIMEOUT)
         if status == 200:
             try:
                 data = json.loads(reply)
@@ -521,9 +529,9 @@ def _ask_gemini(text, lang, speaker, model=GEMINI_MODELS[0]):
             wait = _retry_seconds(info)
             if _per_day(info):
                 _gemini_rest(model, _until_pacific_midnight(), "today’s free Gemini allowance is used up")
-            elif attempt == 0 and wait is not None and wait <= 30:
-                time.sleep(wait + 0.5)                # a per-minute limit: worth one patient retry
-                continue
+            elif attempt < 3 and (wait is None or wait <= 60):
+                time.sleep(min(wait if wait is not None else 10 * (attempt + 1), 60) + 0.5)
+                continue                              # a per-minute limit: wait it out on the same voice
             else:
                 _gemini_rest(model, max(wait or 60, 60), "Gemini’s per-minute limit was reached")
         elif status >= 500:
@@ -563,17 +571,21 @@ def _gemini_path(model, text, lang, speaker):
     return os.path.join(CACHE_DIR, hashlib.sha1(tag.encode("utf-8")).hexdigest() + ".pcm")
 
 
-def gemini_clip(text, lang, speaker):
-    """The expressive reading of one stretch, cached on disk like every clip: from the main model, else from the
-    first back-up that is not resting. Raises GeminiPass when none can read it."""
-    for model in GEMINI_MODELS:
+def gemini_clip(text, lang, speaker, doc=None):
+    """The expressive reading of one stretch, cached on disk like every clip. doc: the document being read (see
+    _gemini["docs"]): it is read by one model throughout, from the main model down, never back up. Without doc: from
+    the main model, else from the first back-up that is not resting. Raises GeminiPass when none can read it."""
+    with _gemini["lock"]:
+        floor = _gemini["docs"].get(doc, 0) if doc else 0
+    models = GEMINI_MODELS[floor:]
+    for model in (models[:1] if doc else GEMINI_MODELS):
         try:
             with open(_gemini_path(model, text, lang, speaker), "rb") as f:
                 return f.read()                 # a saved reading plays even while the voice is resting
         except OSError:
             pass
-    pcm, path = None, None
-    for model in GEMINI_MODELS:
+    pcm, path, used = None, None, None
+    for model in models:
         if _rest_of(model)[0]:
             continue
         try:
@@ -581,10 +593,16 @@ def gemini_clip(text, lang, speaker):
         except GeminiPass:
             continue                            # that model now rests; try the next
         if _gemini_sane(got, text):             # (a reading that does not fit the text: the next model tries)
-            pcm, path = got, _gemini_path(model, text, lang, speaker)
+            pcm, path, used = got, _gemini_path(model, text, lang, speaker), model
             break
     if pcm is None:
         raise GeminiPass("no Gemini voice could read it")
+    if doc:
+        with _gemini["lock"]:
+            docs = _gemini["docs"]
+            docs[doc] = max(docs.get(doc, 0), GEMINI_MODELS.index(used))
+            for old in list(docs)[:-50]:        # remember a few recent documents, no more
+                docs.pop(old, None)
     os.makedirs(CACHE_DIR, exist_ok=True)
     tmp = "%s.%d.tmp" % (path, threading.get_ident())
     with open(tmp, "wb") as f:
@@ -1074,8 +1092,9 @@ def _brain_message(e):
             "not_installed": "The Claude program was not found on this Mac."}.get(code, code)
 
 
-def read_aloud(text, privacy, speaker, use_brain=False, translate=None, rate=1.0, announce=None):
+def read_aloud(text, privacy, speaker, use_brain=False, translate=None, rate=1.0, announce=None, session=None):
     _tl.mult = clamp_rate(rate)
+    _tl.session = str(session)[:64] if session else None
     try:
         return _read_aloud(text, privacy, speaker, use_brain, translate, announce)
     finally:
@@ -1122,7 +1141,7 @@ def _read_aloud(text, privacy, speaker, use_brain=False, translate=None, announc
                 words = re.sub(r"\s*\[pause[^\]]*\]\s*", " ", words).strip()
                 wording += words + ("" if i + 1 == len(voice_texts) else "\n\n" if gap >= LINE_GAP else " ")
             try:
-                pcm = gemini_clip(wording, langs.pop(), speaker)
+                pcm = gemini_clip(wording, langs.pop(), speaker, getattr(_tl, "session", None))
                 _tl.voice = "expressive"
                 return wav_bytes(silence(120) + pcm + silence(200))
             except GeminiPass:
@@ -1194,6 +1213,7 @@ def download_audio(units, privacy, speaker, use_brain=False, cues=None, music_ga
     as in the player. If cues is given, music is laid under the voice the way the player does it:
     up for a few seconds under a headline, low under the voice, lower under quotations, a little
     higher before a new section, a swell at the close, none where the cue sheet says none."""
+    session = "file-" + hashlib.sha1(os.urandom(8)).hexdigest()[:12]
     import numpy as np
     units = [u for u in units if isinstance(u, dict) and unit_words(u)]
     if not units:
@@ -1253,7 +1273,7 @@ def download_audio(units, privacy, speaker, use_brain=False, cues=None, music_ga
             progress(i, len(units))
         try:
             pcm = pcm_from_wav(read_aloud(unit_words(u), privacy, speaker, use_brain, translate, u.get("rate") or 1.0,
-                                          u.get("announce")))
+                                          u.get("announce"), session))      # one voice for the whole file
         except SpeakError as e:
             words = unit_words(u)
             begins = re.sub(r"\s+", " ", words if isinstance(words, str) else " ".join(words)).strip()
@@ -1993,6 +2013,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, with_sensitivity(extract.load_text(data.get("text") or "")))
             except extract.LoadError as e:
                 return self._send(400, {"error": str(e)})
+        if self.path == "/api/stitch":
+            # Several overlapping photos of one article read as one (stitch.py). The page falls back to its own simple
+            # merge if this fails, so a problem here never stops the reading.
+            docs = [d for d in (data.get("docs") or []) if isinstance(d, dict)][:40]
+            if len(docs) < 2:
+                return self._send(400, {"error": "Two or more pages are needed."})
+            try:
+                import stitch
+                return self._send(200, stitch.stitch(docs))
+            except Exception as e:
+                return self._send(500, {"error": "Could not join the photos: %s" % e})
         if self.path == "/api/score":
             paras = [{"text": str(p.get("text") or "")[:1500], "article": p.get("article"), "headline": bool(p.get("headline"))}
                      for p in (data.get("paras") or [])][:800]
@@ -2067,7 +2098,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 words = data.get("sentences") if isinstance(data.get("sentences"), list) else data.get("text")
                 audio = read_aloud(words, data.get("privacy"), data.get("speaker"), bool(data.get("brain")),
-                                   data.get("translate") or None, data.get("rate") or 1.0, data.get("announce"))
+                                   data.get("translate") or None, data.get("rate") or 1.0, data.get("announce"),
+                                   data.get("session"))
             except SpeakError as e:
                 return self._send(400, {"error": str(e), "code": e.code})
             except Exception as e:

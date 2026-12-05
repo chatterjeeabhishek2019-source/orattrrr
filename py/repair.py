@@ -29,7 +29,9 @@ OPENERS = {"n": "In", "s": "As", "t": "It", "f": "If", "he": "The", "hen": "When
            "fter": "After", "nce": "Once", "ne": "One", "wo": "Two", "ome": "Some", "ost": "Most",
            "ow": "How", "ew": "New", "ust": "Just", "ver": "Over", "very": "Every", "ast": "Last",
            "ore": "More", "hey": "They", "hese": "These", "hose": "Those", "ach": "Each", "ll": "All",
-           "ur": "Our", "ven": "Even", "et": "Yet", "ut": "But", "nd": "And", "o": "So", "t's": "It's"}
+           "ur": "Our", "ven": "Even", "et": "Yet", "ut": "But", "nd": "And", "o": "So", "t's": "It's",
+           # several capitals make a word here; these are by far the likeliest at the head of a story or section
+           "ack": "Back", "ive": "Five", "ight": "Right", "ow,": "Now,", "ix": "Six", "ine": "Nine", "en": "Ten"}
 
 _proper = None
 
@@ -79,6 +81,27 @@ def _split_glued(token):
     if token.islower() and low.endswith("a") and len(low) >= 6 and director._known(low[:-1]):
         return token[:-1] + " a"
     return token
+
+
+_CYRILLIC = str.maketrans("аеорсухгіАВЕКМНОРСТХ", "aeopcyxriABEKMHOPCTX")
+
+
+def latin_lookalikes(text):
+    """A word in Cyrillic letters that look like Latin ones, inside English text ("1:00 ог 2:00" for "or"): the
+    recogniser's slip. The voice would read it as Russian."""
+    if not re.search(r"[A-Za-z]{3}", text):
+        return text
+    return re.sub(r"\b[а-яА-ЯіІ]{1,4}\b", lambda m: m.group(0).translate(_CYRILLIC)
+                  if re.fullmatch(r"[A-Za-z]+", m.group(0).translate(_CYRILLIC)) else m.group(0), text)
+
+
+def unglue_small(text):
+    """Small slips at word joins: "Steve Miller'sson" (a space lost after 's), "ofTSOH" (after a short word, before a
+    name in capitals), "(*The" (an opening quote read as an asterisk)."""
+    text = re.sub(r"(\w['’]s)([a-z]{3,})\b", lambda m: m.group(1) + " " + m.group(2)
+                  if director._known(m.group(2)) else m.group(0), text)
+    text = re.sub(r"\b(of|in|to|on|at|by|for|and|the)([A-Z]{2,})\b", r"\1 \2", text)
+    return re.sub(r"\(\*(?=[A-Z])", "(\u201c", text)
 
 
 def split_glued(text):
@@ -186,7 +209,10 @@ def rejoin_broken(text):
     hyphen was not read. Only when the second half is not a word and the whole is."""
     def join(m):
         left, right = m.group(1), m.group(2)
-        return left + right if not _is_word(right) and _is_word(left + right) else m.group(0)
+        # (or the first half is no word either: "folksy wis dom" for "wis-dom")
+        if _is_word(left + right) and (not _is_word(right) or (len(left) >= 3 and not _is_word(left))):
+            return left + right
+        return m.group(0)
     return re.sub(r"\b([A-Za-z]{2,}) ([a-z]{3,})\b", join, text)
 
 
@@ -200,7 +226,7 @@ def rupees(text):
 def fix(paragraphs):
     """paragraphs: the recognised paragraphs of one document, in order."""
     seen = set(re.findall(r"\b[A-Z][a-z]{2,}\b", " ".join(paragraphs)))
-    out = [split_glued(restore_first_letter(tidy_start(p, seen))) for p in paragraphs]
+    out = [unglue_small(latin_lookalikes(split_glued(restore_first_letter(tidy_start(p, seen))))) for p in paragraphs]
     out = [split_initial(split_names_run_together(rupees(rejoin_broken(rejoin_capitals(p))), seen)) for p in out]
     votes = name_votes(out)
     if votes:

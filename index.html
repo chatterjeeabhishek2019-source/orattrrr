@@ -1457,6 +1457,21 @@ function mergeDocs(docs) {
   if (withPhoto.length) { out.photo = withPhoto[0].photo; out.proofread = withPhoto.every((d) => d.proofread); }
   return out;
 }
+async function joinDocs(docs) {
+  // Photos of one long article usually overlap (the same columns in two shots, a sidebar in three). The Mac lines them up
+  // word by word and reads the overlap once, filling a word one photo could not read from another (stitch.py). Pages that
+  // are not photos, or any problem joining them, fall back to putting the pages one after another.
+  const merged = mergeDocs(docs);
+  if (docs.length < 2 || !docs.every((d) => (d.paras || []).some((p) => p.ocr))) return merged;
+  try {
+    const r = await fetch("/api/stitch", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ docs }) });
+    if (!r.ok) return merged;
+    const out = await r.json();
+    if (!out || !(out.paras || []).length) return merged;
+    out.parts = merged.parts; if (merged.photo) { out.photo = merged.photo; out.proofread = merged.proofread; }
+    return out;
+  } catch (e) { return merged; }
+}
 async function loadFiles(files) {
   files = [...(files || [])];
   if (!files.length) return;
@@ -1470,7 +1485,7 @@ async function loadFiles(files) {
     // Pages of a newspaper go in the order of the numbers printed on them (08, 09), whatever the files are called.
     const nums = docs.map((d) => d.printedPage);
     if (nums.every((n) => n) && new Set(nums).size === nums.length) docs = docs.slice().sort((a, b) => a.printedPage - b.printedPage);
-    show(mergeDocs(docs));
+    show(await joinDocs(docs));
   } catch (e) { heroFail(e.message); say(e.message, true); }
 }
 const loadFile = (file) => loadFiles(file ? [file] : []);
@@ -1777,8 +1792,11 @@ function dropHeld(list) {
   return keep;
 }
 
+// Each document opened is read by one expressive voice model throughout (the Mac keeps it per session id).
+let docSession = Math.random().toString(36).slice(2);
 function show(d, how) {
   how = how || {};
+  if (!how.keep) docSession = Math.random().toString(36).slice(2);
   if (!how.keep) { tidyUndo = null; $("untidy").classList.add("hidden"); }
   const fixed = applyFixes(d);
   if (fixed) { d.fixed = true; d.notes = (d.notes || []).concat(fixed + " unreadable spot" + (fixed === 1 ? "" : "s") + " filled in from what you typed earlier for this page."); }
@@ -1933,6 +1951,15 @@ function neededSentences() {                          // everything that can be 
   flat.forEach((f) => { if (!isHeld(f)) unitSentences(f).forEach((s) => { if (s.trim()) out.add(s); }); });
   return [...out];
 }
+// Held-back articles are not read aloud, but their sentences are still shown in the chosen language, except a sentence
+// with an unreadable spot, which stays as printed so the spot can be filled in (5 Dec 2026: held articles used to stay in
+// English with no word of why, and looked like sentences the translation had skipped).
+const heldShown = (f, s) => isHeld(f) && !GAP.test(s);
+function heldSentences() {
+  const out = new Set();
+  flat.forEach((f) => { if (isHeld(f)) f.raw.map(clean).forEach((s) => { if (s.trim() && heldShown(f, s)) out.add(s); }); });
+  return [...out];
+}
 const titleSentences = () => [doc.title].concat((doc.articles || []).map((a) => a.title)).map(clean).filter((s) => s.trim());
 const trReady = () => !narrate() || !!(tr && tr.lang === narrate() && tr.privacy === privacy && tr.state === "done" && !tr.failed);
 function whyNotReady() {
@@ -1987,7 +2014,7 @@ async function showLanguage() {
     return langBox("Waiting for the proofreading to finish, then translating into " + langName() + ".", "", [["Show English", toEnglish]]);
   }
   const required = neededSentences();
-  const ask = [...new Set(required.concat(titleSentences()))].filter((s) => !(now.store.get(s) || {}).ok);
+  const ask = [...new Set(required.concat(titleSentences(), heldSentences()))].filter((s) => !(now.store.get(s) || {}).ok);
   paint(); gate();
   let error = "";
   if (ask.length) {
@@ -2033,10 +2060,13 @@ function paint() {
     const rtl = code === "ur" && !isHeld(f);
     e.parentElement.dir = rtl ? "rtl" : "ltr";
     if (m) { e.textContent = k === 0 ? masked[i] : ""; return; }
-    const r = tr && !isHeld(f) ? tr.store.get(clean(f.raw[k])) : null;
+    const held = isHeld(f), r = tr && (!held || heldShown(f, clean(f.raw[k]))) ? tr.store.get(clean(f.raw[k])) : null;
     if (r && r.ok) { e.textContent = r.text; e.lang = code; return; }
     renderSentence(e, f.raw[k], +e.dataset.pi, +e.dataset.si);
     if (r && tr.state === "done") { e.classList.add("untr"); e.appendChild(el("span", "untrchip", "Not translated: " + r.why)); }
+    else if (tr && tr.state === "done" && held && GAP.test(f.raw[k])) {
+      e.classList.add("untr"); e.appendChild(el("span", "untrchip", "Shown as printed: fill in the unclear spot first"));
+    }
   }));
   if (!doc) return;
   $("title").textContent = inLang(doc.title); $("title").dir = "auto";
@@ -2109,7 +2139,7 @@ function fetchAudio(i) {
   const rate = paceFor(f);
   const key = audioKey(i);
   if (!audioCache.has(key)) {
-    const p = post("/api/read", Object.assign(words, { privacy, speaker: speaker(), brain: brainOn && !announce, translate: lang, rate }))
+    const p = post("/api/read", Object.assign(words, { privacy, speaker: speaker(), brain: brainOn && !announce, translate: lang, rate, session: docSession }))
       .then((r) => { voiceOf.set(key, { voice: r.headers.get("X-Orattrrr-Voice"), why: decodeURIComponent(r.headers.get("X-Orattrrr-Why") || "") }); return r.blob(); })
       .then((b) => URL.createObjectURL(b));
     p.catch(() => audioCache.delete(key));
@@ -2370,7 +2400,7 @@ async function runProofread() {
         catch (e) { failures.push(e.message); }
       }
       if (failures.length === todo.length) throw new Error(failures[0]);
-      result = mergeDocs(parts);
+      result = await joinDocs(parts);
     } else result = await proofreadOne(doc, "");
     result.proofTried = true;       // do not start another automatic pass on the result
     show(result, { keep: true });
