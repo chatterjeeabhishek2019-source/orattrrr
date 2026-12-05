@@ -164,7 +164,7 @@
   #drop { position: relative; width: 100%; max-width: 820px; margin-top: min(5vh, 46px); text-align: left; transition: background .3s; }
   #drop::before { content: "Drop a page anywhere"; position: absolute; inset: -14px; display: grid; place-items: center; border: var(--hair) solid var(--gold); background: color-mix(in srgb, var(--bg) 85%, transparent); color: var(--ink); font: italic 400 22px/1 var(--display); opacity: 0; pointer-events: none; transition: opacity .4s var(--ease); z-index: 3; }
   #drop.over::before { opacity: 1; }
-  .acts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border: var(--hair) solid var(--line2); }
+  .acts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border: var(--hair) solid var(--line2); }
   .act { position: relative; overflow: hidden; display: flex; flex-direction: column; align-items: flex-start; gap: min(2vh, 18px); padding: min(2.6vh, 24px) 24px min(2.4vh, 22px); text-align: left; border: 0; border-left: var(--hair) solid var(--line2); background: transparent; color: var(--ink); cursor: pointer; }
   .act:first-child { border-left: 0; }
   .act::before { content: ""; position: absolute; inset: 0; background: var(--line); transform: translateY(101%); transition: transform .7s var(--ease); }
@@ -828,10 +828,9 @@
     <p class="lede" data-rv style="--d:.55s">Hand over a page. Then sit back, and be read to.</p>
     <div id="drop" data-rv style="--d:.72s">
       <div class="acts">
-        <button class="act primary" id="takePhoto" type="button"><span class="n">i.</span><span class="t">Photograph a page</span><span class="row"><span class="cap">Camera</span><svg class="i" viewBox="0 0 24 24"><path d="M3.5 8.5h3l1.8-2.5h7.4l1.8 2.5h3v10h-17z"/><circle cx="12" cy="13.2" r="3.4"/></svg></span></button>
-        <label class="act" id="upLabel"><span class="n">ii.</span><span class="t">Upload a document</span><span class="row"><span class="cap">PDF · Word · Photo</span><svg class="i" viewBox="0 0 24 24"><path d="M12 15.5V4M7.5 8.5 12 4l4.5 4.5M4.5 15v4.5h15V15"/></svg></span>
+        <label class="act primary" id="upLabel"><span class="n">i.</span><span class="t">Upload a document</span><span class="row"><span class="cap">PDF · Word · Photo</span><svg class="i" viewBox="0 0 24 24"><path d="M12 15.5V4M7.5 8.5 12 4l4.5 4.5M4.5 15v4.5h15V15"/></svg></span>
           <input id="file" type="file" class="hidden" multiple accept=".pdf,.docx,.odt,.txt,.md,.html,.htm,.jpg,.jpeg,.png,.webp,.tif,.tiff,.heic,.heif"></label>
-        <button class="act paste-act" id="pasteAct" type="button"><span class="n">iii.</span><span class="t">Paste a link or text</span><span class="row"><span class="cap">One or many</span><svg class="i" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg></span></button>
+        <button class="act paste-act" id="pasteAct" type="button"><span class="n">ii.</span><span class="t">Paste a link or text</span><span class="row"><span class="cap">One or many</span><svg class="i" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg></span></button>
       </div>
       <form class="paste" id="pasteForm"><textarea id="pasteIn" rows="1" aria-label="Paste one or more links, or text" placeholder="Paste a link, or any text"></textarea><button type="submit" aria-label="Read it"><svg class="i" viewBox="0 0 24 24"><path d="M4 12h15M14 7l5 5-5 5"/></svg></button></form>
       <div class="done" role="status"><span class="spin"></span><span id="busyText">Opening…</span></div>
@@ -1122,7 +1121,6 @@
 
 <div class="testbar hidden" id="testBar">Test voice: nothing is sent to Google</div>
 <script src="webapi.js"></script>
-<script src="capture.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
 const player = $("player");
@@ -1490,7 +1488,6 @@ async function loadFiles(files) {
 }
 const loadFile = (file) => loadFiles(file ? [file] : []);
 $("file").onchange = (e) => { loadFiles(e.target.files); e.target.value = ""; };
-$("takePhoto").onclick = () => window.OratrrCapture ? OratrrCapture.open({ onDone: loadFiles }) : heroFail("The camera could not be loaded.");
 const drop = $("drop");
 ["dragenter", "dragover"].forEach((t) => document.addEventListener(t, (e) => { e.preventDefault(); drop.classList.add("over"); }));
 ["dragleave", "drop"].forEach((t) => document.addEventListener(t, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
