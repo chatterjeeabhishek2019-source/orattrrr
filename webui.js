@@ -119,6 +119,26 @@ $("installBtn").onclick = async () => {
   if (offer) { offer.prompt(); try { await offer.userChoice; } catch (e) {} offer = null; return; }
   $("installHelp").classList.toggle("hidden");
 };
-if ("serviceWorker" in navigator && !new URLSearchParams(location.search).has("nosw")) navigator.serviceWorker.register("sw.js").catch(() => {});
+// The app opens from the copy kept on the phone, so a new version arrives in the background. It is looked for each time
+// the app comes to the front (a phone may keep an installed app open for days), and once it has arrived the page
+// moves to it: at once on the opening screen, or, while something is open or being read, when the listener chooses.
+if ("serviceWorker" in navigator && !new URLSearchParams(location.search).has("nosw")) {
+  const hadCopy = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register("sw.js").then((reg) => {
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) reg.update().catch(() => {}); });
+  }).catch(() => {});
+  let moved = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (!hadCopy || moved) return;                       // the very first install: this page is already the newest
+    moved = true;
+    if (!doc && !body.classList.contains("speaking")) { location.reload(); return; }
+    const bar = document.createElement("div");
+    bar.className = "updatebar"; bar.setAttribute("role", "status");
+    bar.append("A new version of Orattrrr is ready. ");
+    const go = document.createElement("button"); go.type = "button"; go.textContent = "Reload";
+    go.onclick = () => location.reload();
+    bar.appendChild(go); body.appendChild(bar);
+  });
+}
 fitHero();
 })();

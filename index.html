@@ -793,6 +793,10 @@
 .testbar.hidden { display: none; }
 /* on a phone, an article's buttons go to a second line instead of stretching the page */
 .arthead { flex-wrap: wrap; row-gap: 10px; }
+/* a new version has arrived while something is open */
+.updatebar { position: fixed; z-index: 95; left: 50%; top: 76px; transform: translateX(-50%); display: flex; gap: 12px; align-items: center;
+  padding: 8px 10px 8px 16px; border: 1px solid var(--gold); background: var(--surface); color: var(--ink); font: 14px var(--ui); max-width: calc(100vw - 24px); }
+.updatebar button { font: 600 13px var(--ui); padding: 5px 12px; border: 1px solid var(--gold); background: var(--gold); color: var(--solid-ink); cursor: pointer; }
 </style>
 </head>
 <body>
