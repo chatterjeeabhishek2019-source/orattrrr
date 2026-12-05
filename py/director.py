@@ -109,6 +109,19 @@ def year_words(y):
     return out + (["oh", ONES[tail]] if tail < 10 else below_100(tail))
 
 
+def year_words_hi(y):
+    """A year the way Hindi newsreaders say it: 1968 -> उन्नीस सौ अड़सठ, 1900 -> उन्नीस सौ, 2024 -> दो हज़ार चौबीस.
+    (Said as an amount, "एक हज़ार नौ सौ अड़सठ", it is heard as a count, not a year.)"""
+    if 1100 <= y <= 1999:
+        head, tail = divmod(y, 100)
+        return [HI[head], "सौ"] + ([HI[tail]] if tail else [])
+    return amount_words_hi(y)
+
+
+def year_spoken(y, lang):
+    return year_words_hi(y) if lang == "hi" else year_words(y)
+
+
 def digit_groups(digits, groups, collapse):
     """Returns groups of English digit words. With collapse, 400064 -> four, triple zero, six, four."""
     result, pos = [], 0
@@ -254,7 +267,7 @@ def _date_item(raw, d, mo, y, lang):
     if lang == "hi":
         groups = [_w([HI[d], MONTHS_HI[mo]], "hi")]
         if y is not None:
-            groups.append(_w(amount_words_hi(y), "hi"))
+            groups.append(_w(year_words_hi(y), "hi"))
     else:
         groups = [_w(["the", ORDINALS[d], "of", MONTHS[mo]])]
         if y is not None:
@@ -325,9 +338,23 @@ def _make_long(m, lang, before):
 
 def _make_year_range(m, lang, before):
     if lang == "hi":
-        groups = [_w(amount_words_hi(int(m.group(1))), "hi"), _w([HI[int(m.group(2))]], "hi")]
+        groups = [_w(year_words_hi(int(m.group(1))), "hi"), _w([HI[int(m.group(2))]], "hi")]
     else:
         groups = [_w(year_words(int(m.group(1)))), _w(below_100(int(m.group(2))))]
+    return _item("year", m.group(0), groups, False, "[YEAR]")
+
+
+FY = re.compile(r"\bFY\s?'?((?:19|20)\d\d|\d\d)(?:\s?[\-–/]\s?((?:19|20)\d\d|\d\d))?(?![\w])")
+
+
+def _make_fy(m, lang, before):
+    y = int(m.group(1))
+    y += 2000 if y < 100 else 0
+    words = (["वित्त", "वर्ष"] if lang == "hi" else ["financial", "year"]) + year_spoken(y, lang)
+    groups = [_w(words, lang)]
+    if m.group(2):
+        z = int(m.group(2)) % 100
+        groups.append(_w([HI[z]] if lang == "hi" else below_100(z), lang))
     return _item("year", m.group(0), groups, False, "[YEAR]")
 
 
@@ -336,7 +363,42 @@ def _make_percent(m, lang, before):
     return _item("percent", m.group(0), [tokens], False, "[PERCENT]")
 
 
-def _make_number(m, lang, before):
+# Whether a four-digit number is a year or a count is decided by the words around it, as a reader would:
+# "in 1968", "since 1857", "March 1968", "सन 1857" -> a year; "2024 visitors", "1500 km", "2000 से अधिक" -> a count.
+_MONTH_NAMES = r"January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec"
+YEAR_BEFORE = re.compile(r"(?:\b(?:[Ii]n|[Ss]ince|[Uu]ntil|[Tt]ill|[Bb]y|[Dd]uring|[Cc]irca|c\.|[Yy]ear|" + _MONTH_NAMES +
+                         r")|सन|साल|वर्ष|ईस्वी)\.?,?\s*$")
+YEAR_BEFORE_WEAK = re.compile(r"(?:\b(?:of|before|after|between|mid|early|late|summer|winter|spring|autumn|monsoon|"
+                              r"batch|class|vintage|edition|season|the)|[\-–])\s*$", re.I)
+COUNT_AFTER = re.compile(r"^\s*(?:(?:people|persons|men|women|children|kids|staff|police|personnel|crores?|lakhs?|thousand|"
+                         r"million|billion|km|kms|kilomet(?:re|er)s?|met(?:re|er)s?|kg|kgs|kilos?|grams?|tonnes?|tons?|"
+                         r"acres?|hectares?|feet|ft|sq|square|miles?|rupees?|dollars?|years?|months?|weeks?|days?|hours?|"
+                         r"minutes?|seconds?|times|degrees?|per|percent|odd|plus)\b|%|-odd\b|"
+                         r"(?:लोग|लोगों|व्यक्ति|रुपये|रुपए|रुपयों|किलोमीटर|किमी|किलो|मीटर|फ़ुट|फुट|एकड़|हेक्टेयर|साल|वर्ष|"
+                         r"महीने|दिन|घंटे|मिनट|गुना|बार|प्रतिशत|से\s+(?:अधिक|ज़्यादा|ज्यादा|कम|ऊपर))(?![\u0900-\u097F]))")
+_PLURAL_AFTER = re.compile(r"^\s+([a-z][a-z\-]*[a-z]s)\b")
+_NOT_PLURAL = {"was", "is", "has", "does", "as", "its", "his", "hers", "this", "thus", "plus", "always", "perhaps",
+               "across", "less", "unless", "whereas", "towards", "besides", "afterwards", "us", "yes", "sometimes",
+               "nevertheless", "regardless", "ours", "theirs", "yours", "seems", "becomes", "remains", "marks",
+               "sees", "saw", "brings", "gives", "makes", "takes", "means", "begins", "ends", "comes", "goes"}
+
+
+def year_or_count(n, before, after):
+    """'year', 'count' or None (no clue: the caller's default)."""
+    after_count = bool(COUNT_AFTER.match(after))
+    plural = _PLURAL_AFTER.match(after)
+    if plural and plural.group(1) not in _NOT_PLURAL:
+        after_count = True
+    if 1000 <= n <= 2099 and YEAR_BEFORE.search(before) and not COUNT_AFTER.match(after):
+        return "year"
+    if after_count:
+        return "count"
+    if 1000 <= n <= 2099 and YEAR_BEFORE_WEAK.search(before):
+        return "year"
+    return None
+
+
+def _make_number(m, lang, before, after=""):
     raw = m.group(0)
     plain = "," not in raw and "." not in raw
     n_digits = len(re.sub(r"\D", "", raw.split(".")[0]))
@@ -349,14 +411,16 @@ def _make_number(m, lang, before):
                      "[NUMBER, %d digits]" % n_digits)
     if plain and n_digits == 4 and PIN_HINT.search(before):
         return _item("digits", raw, _digits(raw, [4], False, lang), True, "[NUMBER, 4 digits]")
-    if plain and n_digits == 4 and 1900 <= int(raw) <= 2099 and lang == "en":
-        return _item("year", raw, [_w(year_words(int(raw)))], False, "[YEAR]")
+    if plain and n_digits == 4:
+        kind = year_or_count(int(raw), before, after)
+        if kind == "year" or (kind is None and 1900 <= int(raw) <= 2099):
+            return _item("year", raw, [_w(year_spoken(int(raw), lang), lang)], False, "[YEAR]")
     value = int(raw.replace(",", "").split(".")[0])
     return _item("number", raw, [_number_tokens(raw, lang)], value >= 1000, "[NUMBER]")
 
 
 FINDERS = [(UNCLEAR, _make_unclear), (AMOUNT, _make_amount), (DATE, _make_date), (DATE_ISO, _make_date_iso),
-           (DATE_DMY, _make_date_dmy), (DATE_MDY, _make_date_mdy), (CODE, _make_code), (TIME, _make_time),
+           (DATE_DMY, _make_date_dmy), (DATE_MDY, _make_date_mdy), (FY, _make_fy), (CODE, _make_code), (TIME, _make_time),
            (PHONE, _make_phone), (YEAR_RANGE, _make_year_range), (LONG, _make_long),
            (PERCENT, _make_percent), (NUMBER, _make_number)]
 
@@ -1014,9 +1078,13 @@ def _parse(sentence, mask_names=False, expand=True):
         for m in pattern.finditer(sentence):
             if any(m.start() < e and s < m.end() for s, e, _ in found):
                 continue
-            item = make(m, lang, sentence[:m.start()])
+            if make is _make_number:            # a year or a count: the words after it count too ("2024 visitors")
+                mk = (lambda mm, bf, af: lambda mm2, l, bf2: _make_number(mm, l, bf, af))(m, sentence[:m.start()], sentence[m.end():])
+            else:
+                mk = make
+            item = mk(m, lang, sentence[:m.start()])
             if item:
-                item["remake"] = (lambda mk, mm, bf: lambda l: mk(mm, l, bf))(make, m, sentence[:m.start()])
+                item["remake"] = (lambda mk, mm, bf: lambda l: mk(mm, l, bf))(mk, m, sentence[:m.start()])
                 found.append((m.start(), m.end(), item))
     found.sort(key=lambda f: f[0])
     parts, pos = [], 0
@@ -1049,7 +1117,7 @@ def reread(item, lang, reading=None):
         if reading == "quantity":
             return dict(item, kind="number", groups=[_number_tokens(raw, lang)])
         if reading == "year" and len(raw) == 4:
-            words = _w(year_words(int(raw))) if lang == "en" else _w(amount_words_hi(int(raw)), "hi")
+            words = _w(year_words(int(raw))) if lang == "en" else _w(year_words_hi(int(raw)), "hi")
             return dict(item, kind="year", groups=[words])
         if reading == "digits":
             sizes = [len(raw)] if len(raw) <= 6 else [4] * ((len(raw) + 3) // 4)

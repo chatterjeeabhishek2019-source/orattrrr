@@ -1605,6 +1605,27 @@ def start_proofread(doc, path, figures=False):
     return job
 
 
+def start_sense(doc, photos):
+    """The sense check after proofreading (sense.py): the finished article read through again, and what does not make
+    sense looked at again on the photo, or repaired. photos: {page number: photo path}. Same job list as proofreading."""
+    import sense
+    job = hashlib.sha1(os.urandom(16)).hexdigest()[:12]
+    PROOF_JOBS[job] = {"state": "running", "message": "Reading it through for sense\u2026"}
+
+    def run():
+        try:
+            def progress(message):
+                PROOF_JOBS[job]["message"] = message
+            result, _ = sense.check(doc, photos, progress)
+            PROOF_JOBS[job].update(state="done", doc=with_sensitivity(result))
+        except brain.BrainError as e:
+            PROOF_JOBS[job].update(state="error", error=str(e))
+        except Exception as e:
+            PROOF_JOBS[job].update(state="error", error="The sense check failed: %s" % e)
+    threading.Thread(target=run, daemon=True).start()
+    return job
+
+
 def with_sensitivity(doc):
     """Count what Masked reading would protect, so the page can recommend a mode.
     Also marks, for text recognised from a photo, which articles are verified and which have integrity issues."""
@@ -2037,6 +2058,18 @@ class Handler(BaseHTTPRequestHandler):
             if not path or not doc.get("articles"):
                 return self._send(400, {"error": "The photo is no longer available. Load the page again."})
             return self._send(200, {"job": start_proofread(doc, path, bool(data.get("figures")))})
+        if self.path == "/api/sense":
+            if data.get("privacy") != "cloud":
+                return self._send(400, {"error": "The sense check sends the article to Anthropic. Choose Cloud first."})
+            doc = data.get("doc") or {}
+            photos = {}
+            for k, name in enumerate(data.get("photos") or []):
+                path = photo_path(name) if name else None
+                if path:
+                    photos[k + 1] = path
+            if not doc.get("paras"):
+                return self._send(400, {"error": "Nothing to check."})
+            return self._send(200, {"job": start_sense(doc, photos)})
         if self.path in ("/api/overview", "/api/refine"):
             try:
                 if self.path == "/api/overview":

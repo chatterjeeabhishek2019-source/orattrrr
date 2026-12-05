@@ -1711,9 +1711,18 @@ function heldBanner() {
 }
 function reuploadPrompt() { if ($("gapDialog").open) $("gapDialog").close(); resetToStart(); say("Upload or photograph the page again, closer and in good light. It replaces this one."); }
 // A gap in the text is a button: click it, see the photo there, type what the print says.
+// A sentence the sense check repaired (sense.py) carries a chip: the words are the AI's best guess, not the print.
+function repairChip(span, pi, si) {
+  const p = doc && doc.paras[pi];
+  if (p && (p.repaired || []).includes(si)) {
+    const c = el("span", "untrchip", "AI repair: check the page");
+    c.title = "These words did not make sense as read from the photo, so the AI repaired them. Use Edit text to change them.";
+    span.appendChild(c);
+  }
+}
 function renderSentence(span, text, pi, si) {
   span.dataset.pi = pi; span.dataset.si = si;
-  if (!GAP.test(text)) { span.textContent = text; return; }
+  if (!GAP.test(text)) { span.textContent = text; repairChip(span, pi, si); return; }
   span.textContent = "";
   const re = new RegExp(GAP.source, "g"); let pos = 0, k = 0, m;
   while ((m = re.exec(text))) {
@@ -1724,6 +1733,7 @@ function renderSentence(span, text, pi, si) {
     span.appendChild(b); pos = m.index + m[0].length; k += 1;
   }
   if (pos < text.length) span.appendChild(document.createTextNode(text.slice(pos)));
+  repairChip(span, pi, si);
 }
 let gapNow = null;
 function nthMatch(text, k) {
@@ -2061,7 +2071,7 @@ function paint() {
     e.parentElement.dir = rtl ? "rtl" : "ltr";
     if (m) { e.textContent = k === 0 ? masked[i] : ""; return; }
     const held = isHeld(f), r = tr && (!held || heldShown(f, clean(f.raw[k]))) ? tr.store.get(clean(f.raw[k])) : null;
-    if (r && r.ok) { e.textContent = r.text; e.lang = code; return; }
+    if (r && r.ok) { e.textContent = r.text; e.lang = code; repairChip(e, +e.dataset.pi, +e.dataset.si); return; }
     renderSentence(e, f.raw[k], +e.dataset.pi, +e.dataset.si);
     if (r && tr.state === "done") { e.classList.add("untr"); e.appendChild(el("span", "untrchip", "Not translated: " + r.why)); }
     else if (tr && tr.state === "done" && held && GAP.test(f.raw[k])) {
@@ -2383,6 +2393,20 @@ async function proofreadOne(d, prefix) {
     proofBanner("Proofreading: " + (prefix || "") + (s.message || "working…"));
   }
 }
+// After proofreading: the finished article is read through again for sense (sense.py); what does not make sense is
+// looked at again on the photo, or repaired by the AI and marked. photos: one per page, in page order.
+async function senseCheck(d, photos) {
+  const start = await (await post("/api/sense", { privacy: "cloud", doc: d, photos })).json();
+  if (start.error) throw new Error(start.error);
+  for (;;) {
+    await new Promise((r) => setTimeout(r, 1500));
+    const s = await (await fetch("/api/proofread-status?id=" + start.job)).json();
+    if (s.error) throw new Error(s.error);
+    if (s.state === "done") return s.doc;
+    say(s.message || "Reading it through for sense…");
+    proofBanner("Checking that it makes sense: " + (s.message || "working…"));
+  }
+}
 async function runProofread() {
   if (proofreading || !doc || !doc.photo) return;
   proofreading = true; doc.proofTried = true;
@@ -2391,6 +2415,7 @@ async function runProofread() {
   proofBanner("Proofreading this page from the photo with Gemini. This takes a few minutes, and nothing can be read aloud until it ends.");
   say("Proofreading: each column is cut out of your photo and read again by Gemini, then the article is read through for names and sense. Parts of the photo and the article text go to Google. Names and amounts are never guessed.");
   const failures = [];
+  let photos = [], senseFailed = "";
   try {
     let result;
     if (doc.parts) {
@@ -2401,11 +2426,17 @@ async function runProofread() {
       }
       if (failures.length === todo.length) throw new Error(failures[0]);
       result = await joinDocs(parts);
-    } else result = await proofreadOne(doc, "");
+      photos = parts.map((x) => x.photo || "");
+    } else { result = await proofreadOne(doc, ""); photos = [doc.photo]; }
+    try {
+      const kept = { parts: result.parts, photo: result.photo, proofread: result.proofread };
+      result = Object.assign(await senseCheck(Object.assign({}, result, { parts: undefined }), photos), kept);
+    } catch (e) { senseFailed = e.message; }
     result.proofTried = true;       // do not start another automatic pass on the result
     show(result, { keep: true });
     if (before) { const c = document.querySelector("input[value=" + before + "]"); c.checked = true; c.onchange(); }
-    const tail = failures.length ? " " + failures.length + " page(s) could not be proofread and are shown as first read." : "";
+    const tail = (failures.length ? " " + failures.length + " page(s) could not be proofread and are shown as first read." : "")
+      + (senseFailed ? " The check that it makes sense could not be done (" + senseFailed + ")." : "");
     say("Proofread. The notes at the top list what was changed." + tail);
     proofBanner("Proofread from the photo. The notes at the top list what was changed." + tail, failures.length ? "fail" : "done");
     proofreading = false; $("proofread").disabled = false; $("proofreadNow").disabled = false;

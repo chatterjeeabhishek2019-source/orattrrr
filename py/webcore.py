@@ -886,9 +886,10 @@ def _web_routes(method, path, headers, data):
             return _reply(400, {"error": "Add your Google key first. It is in Settings.", "code": "no_key"})
     elif path in ("/api/load-url", "/api/load-text", "/api/settings", "/api/key", "/api/photo", "/api/stitch"):
         return None
-    elif path in ("/api/translate", "/api/translate-status", "/api/translate-cancel", "/api/proofread", "/api/proofread-status"):
-        if path in ("/api/translate", "/api/proofread") and not (gemini_key() or TEST_VOICE):
-            what = "translate" if path == "/api/translate" else "proofread from the photo"
+    elif path in ("/api/translate", "/api/translate-status", "/api/translate-cancel", "/api/proofread", "/api/proofread-status",
+                  "/api/sense"):
+        if path in ("/api/translate", "/api/proofread", "/api/sense") and not (gemini_key() or TEST_VOICE):
+            what = {"/api/translate": "translate", "/api/proofread": "proofread from the photo"}.get(path, "check that it makes sense")
             return _reply(400, {"error": "Add your Gemini key in Settings to %s." % what, "code": "no_gemini"})
         return None
     elif path == "/api/gap-crop":
