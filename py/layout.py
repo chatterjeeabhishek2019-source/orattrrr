@@ -412,7 +412,13 @@ def _find_headlines(lines):
             # runs right up to it (the fold of a photographed double page, a tilted sheet).
             strong = strong or (l["r"] >= 4 and titled and len(text) <= 60 and room > -0.02)
             weak = l["r"] >= 1.3 and room >= 1.5 * local and len(text) <= 70 and titled
-            if strong or weak or wraps:
+            # A standfirst in big type set tight under the headline, its box touching the headline's (no white space
+            # measured between): Mint, 5 Dec 2026, "Tips Music's managing director on surviving…" under "THE PLAYLIST
+            # MAKER" was read as the first line of column 2.
+            under_head = l["r"] >= 1.8 and any(
+                -0.3 * l["h"] <= l["y"] - (p["y"] + p["h"]) < 0.6 * l["h"] and p["h"] >= 1.3 * l["h"]
+                and _overlap(p["x"], p["x"] + p["w"], l["x"], l["x"] + l["w"]) > 0.6 * l["w"] for p in heads)
+            if strong or weak or wraps or under_head:
                 heads.append(l)
         return heads
 
@@ -836,6 +842,28 @@ def split(lines, colour_map=None, rules=None, min_articles=2):
     return result
 
 
+def _repeats_body(text, body):
+    """A long run of big type made of the story's own words is a pull quote, not a headline. Mint, 5 Dec 2026: "Only
+    when a song is part of someone's forever playlist does it stick on…" in big serif type beside the drawing became a
+    second article and took the last column with it. A headline never repeats ten words of the text in order; a pull
+    quote does, though edited ("[such]", a sentence left out), so half of its three-word runs are enough."""
+    words = re.findall(r"[a-z0-9]+", text.lower().replace("’", "'").replace("'", ""))
+    if len(words) < 10:
+        return False
+    runs = {tuple(words[i:i + 3]) for i in range(len(words) - 2)}
+    toks = lambda l: re.findall(r"[a-z0-9]+", l["text"].lower().replace("’", "'").replace("'", ""))
+    seen = set()
+    # within each line, and from each line into the line below it in the same column
+    ordered = sorted(body, key=lambda l: (round(l["x"] / 0.03), l["y"]))
+    for k, l in enumerate(ordered):
+        w = toks(l)
+        nxt = ordered[k + 1] if k + 1 < len(ordered) else None
+        if nxt is not None and abs(nxt["x"] - l["x"]) < 0.03 and 0 < nxt["y"] - l["y"] < 3 * max(l["h"], 0.004):
+            w = w + toks(nxt)[:2]
+        seen.update(tuple(w[i:i + 3]) for i in range(len(w) - 2))
+    return len(runs & seen) >= 0.5 * len(runs)
+
+
 def _split(lines, rules, min_articles):
     groups, body, bylines = _find_headlines(lines)
     groups, body = drop_chart_titles(groups, body)
@@ -889,6 +917,8 @@ def _split(lines, rules, min_articles):
         return False
 
     def is_headline(g):
+        if _repeats_body(g["text"], body):
+            return False                    # a pull quote in big type: the story's own words, read in their place
         if g["x1"] - g["x0"] >= 1.3 * typical_w:
             return True
         if sum(len(d["text"]) for d in g["decks"]) >= 50:

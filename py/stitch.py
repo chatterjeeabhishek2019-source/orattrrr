@@ -23,6 +23,7 @@ The result has the same shape as reader.html's mergeDocs, which remains its fall
 import difflib
 import os
 import re
+import statistics
 
 TRACE = bool(os.environ.get("STITCH_TRACE"))
 
@@ -142,10 +143,11 @@ class Word:
 
 class Para:
     """cut: "" for a whole reading, else the photo edge ("left" or "right") that cut this paragraph's column off."""
-    def __init__(self, text, meta, cut=""):
-        self.words = [Word(t, CUT_VOTE if cut else 1.0) for t in _tokens(text)]
+    def __init__(self, text, meta, cut="", far=False):
+        self.words = [Word(t, CUT_VOTE if cut or far else 1.0) for t in _tokens(text)]
         self.meta = dict(meta)
         self.cut = cut
+        self.far = far         # read from a photo of the whole page, in small type: a weaker witness than a close-up
         self.head = bool(meta.get("headline"))
 
     def norms(self):
@@ -153,6 +155,10 @@ class Para:
 
     def text(self):
         return " ".join(w.text for w in self.words)
+
+
+def _weak(p):
+    return bool(p.cut or p.far)
 
 
 def _subhead(p):
@@ -224,8 +230,10 @@ def _reconcile(t, p, i0, i1, j0, j1, stats):
     """Fold p's reading of words p[j0:j1] into t's words t[i0:i1] (the stretch both photos show)."""
     a = [w.norm for w in t.words[i0:i1]]
     b = [w.norm for w in p.words[j0:j1]]
-    pw_ = CUT_VOTE if p.cut else 1.0
-    weak = p.cut and not t.cut          # a cut-off reading against a whole one; two cut-off readings are equals
+    pw_ = CUT_VOTE if _weak(p) else 1.0
+    # a cut-off reading against a whole one, or a whole-page photo's small type against a close-up; two cut-off readings
+    # are equals
+    weak = (p.cut and not t.cut) or (p.far and not t.far)
     new = []
     sm = difflib.SequenceMatcher(None, a, b, autojunk=False)
     for op, x0, x1, y0, y1 in sm.get_opcodes():
@@ -289,20 +297,25 @@ def _join_into(t, p, blocks, stats):
     i0, j0 = blocks[0].a, blocks[0].b
     i1, j1 = blocks[-1].a + blocks[-1].size, blocks[-1].b + blocks[-1].size
     la, lb = len(t.words), len(p.words)
-    if t.cut and not p.cut:
+    if _weak(t) and not _weak(p):
         # a cut-off reading gives way to the whole one; what lies outside the shared stretch stays as cut leftovers
-        pre, post = Para("", t.meta, cut=t.cut), Para("", t.meta, cut=t.cut)
+        pre, post = Para("", t.meta, cut=t.cut, far=t.far), Para("", t.meta, cut=t.cut, far=t.far)
         pre.words, post.words = t.words[:i0], t.words[i1:]
         _reconcile(p, t, j0, j1, i0, i1, stats)
         stats["merged"] += 1
         out = [x for x in (pre, p, post) if x.words]
         return out, out.index(p)
-    if p.cut and not t.cut:
+    if _weak(p) and not _weak(t):
         # Only the stretch both show is voted on. A column clipped by just a letter or two at its edge may still carry
         # the paragraph on where the clean photo stops (at its top or bottom), but only when what it adds reads as
         # whole words.
         _reconcile(t, p, i0, i1, j0, j1, stats)
         end = i1 + len(t.words) - la
+        if p.far and not p.cut:
+            # a whole-page photo read in small type runs paragraphs together: it never carries a close-up's paragraph
+            # on (Mint, 5 Dec 2026: the last four paragraphs read twice); its own unmatched paragraphs still come in
+            stats["merged"] += 1
+            return [t], 0
         if j1 < lb and end >= len(t.words) - 1 and _reads_whole(p.words[j1:]):
             t.words[end:] = p.words[j1:]
         if j0 > 0 and i0 <= 1 and _reads_whole(p.words[:j0]):
@@ -341,6 +354,21 @@ def _same_title(a, b):
     return a == b or a.startswith(b + " ") or b.startswith(a + " ") or difflib.SequenceMatcher(None, a, b).ratio() >= 0.85
 
 
+def _same_text(ps, arts):
+    """The article already gathered that this photo's article shares its text with, or None. A photo cut off above the
+    headline takes its first big type (a standfirst cut at the edge: "Tips Music's managing directo") as the title, so
+    the title alone does not find the story (Mint, 5 Dec 2026: one interview became three articles)."""
+    mine = [p for p in ps if not p.head and len(p.words) >= 8]
+    if not mine:
+        return None
+    best, best_n = None, 0
+    for a in arts:
+        n = sum(1 for p in mine if any(_match(p, t)[0] >= 0.6 for t in a["T"] if not t.head))
+        if n > best_n:
+            best, best_n = a, n
+    return best if best_n >= min(2, len(mine)) else None
+
+
 def _contained(x, y):
     """Share of paragraph x's words found, in order, in paragraph y."""
     a, b = x.norms(), y.norms()
@@ -366,6 +394,9 @@ def _merge_into(T, incoming, stats):
         if p.head:
             if not any(x.head for x in T):
                 T.insert(0, p)
+            elif p.far and not any(x.head and x.far for x in T):
+                # the whole page shows the whole headline; a close-up cut off above it took its first big type as one
+                T[next(j for j, x in enumerate(T) if x.head)] = p
             continue
         if _subhead(p):
             key = _letters(p.text())
@@ -392,7 +423,7 @@ def _merge_into(T, incoming, stats):
         if best_j is not None:
             _say("      -> match #%d %r" % (best_j, T[best_j].text()[:60]))
         if best_j is None:
-            if p.cut and _coverage(p, T) >= 0.5:
+            if _weak(p) and _coverage(p, T) >= (0.85 if p.far and not p.cut else 0.5):
                 stats["cut"] += 1
                 continue
             if pos is None:
@@ -411,7 +442,7 @@ def _merge_into(T, incoming, stats):
         inner_p = j0 > 2 and j1 < len(p.words) - 2               # t sits in the middle of p
         t_share = sum(m.size for m in best_blocks) / max(1, len(t.words))
         far = pos is not None and abs(best_j - pos) > 1                # not where this photo's reading has got to
-        if (inner_p or far) and not t.cut and not inner_t and len(t.words) < 0.6 * len(p.words) and t_share >= 0.6:
+        if (inner_p or far) and not _weak(t) and not (p.far and not t.far) and not inner_t and len(t.words) < 0.6 * len(p.words) and t_share >= 0.6:
             # t only repeats a stretch of p (a pull quote or caption read first): p takes over, here
             _reconcile(p, t, j0, j1, i0, i1, stats)
             at = pos if pos is not None else best_j
@@ -453,11 +484,22 @@ def _tidy(T, stats):
         if n <= 6 and _seg_quality([w.text for w in p.words]) <= 0.25 * n:
             stats["specks"] += 1
             continue
-        if p.cut and (n < 8 or _coverage(p, others) >= 0.5):
+        if p.cut and (n < 8 or _coverage(p, others) >= 0.5) or p.far and _coverage(p, others) >= 0.85:
             stats["cut"] += 1
             continue
         longer = [o for o in others if len(o.words) >= 1.5 * n and not o.head]
         if n <= 40 and any(_contained(p, o) >= 0.8 for o in longer):
+            stats["repeats"] += 1
+            continue
+        # a scrap cut off mid-word at a photo's edge ("fleeting virality, a"), found letter for letter in a longer reading
+        key = _letters(p.text())
+        if n <= 6 and len(key) >= 10 and any(key in _letters(o.text()) for o in longer):
+            stats["repeats"] += 1
+            continue
+        # The half of a paragraph that one photo broke in two (a line it could not read) is found again whole in the
+        # paragraph beside it, made whole by another photo: whatever its length it is a repeat (Mint, 5 Dec 2026).
+        beside = [T[k] for k in (i - 1, i + 1) if 0 <= k < len(T) and not T[k].head and len(T[k].words) > n]
+        if n >= 8 and any(_contained(p, o) >= 0.85 for o in beside):
             stats["repeats"] += 1
             continue
         keep.append(p)
@@ -515,31 +557,28 @@ def stitch(docs):
             for tok in _tokens(" ".join(para.get("sentences") or [])):
                 k = _norm(tok)
                 _used[k] = _used.get(k, 0) + 1
+    # A photo of the whole page, taken with close-ups of its columns, shows the type at half the size or less: it reads
+    # the headline whole but the small type worse. It is joined last, and its readings count for less.
+    sizes = []
     for d in docs:
+        hs = [l["h"] for lay in (d.get("layout") or []) for l in (lay.get("lines") or []) if l.get("h")]
+        sizes.append(statistics.median(hs) if len(hs) >= 20 else None)
+    overview = set()
+    for i, h in enumerate(sizes):
+        others = [x for k, x in enumerate(sizes) if k != i and x]
+        if h and len(others) >= 2 and h < 0.6 * statistics.median(others):
+            overview.add(i)
+    bases, b = [], 0
+    for d in docs:
+        bases.append(b)
+        b += (d.get("pages") or [1])[-1] or 1
+    order = [i for i in range(len(docs)) if i not in overview] + sorted(overview)
+    for i in order:
+        d, page_base, far = docs[i], bases[i], i in overview
         lines = [l for lay in (d.get("layout") or []) for l in (lay.get("lines") or [])]
         cut = _cut_lines(lines)
         cut_sides = {"left": [l for l in cut if l["x"] < 0.015], "right": [l for l in cut if l["x"] >= 0.015]}
-        last = (d.get("pages") or [1])[-1] or 1
-        amap = {}
-        for n, a in enumerate(d.get("articles") or []):
-            target = None
-            if a.get("box"):
-                target = next((x for x in arts if x["box"] and _same_title(x["title"], a["title"])), None)
-            elif a.get("continued"):
-                target = next((x for x in reversed(arts) if not x["box"]), None)
-            else:
-                target = next((x for x in arts if not x["box"] and _same_title(x["title"], a["title"])), None)
-            if target is None:
-                target = {"title": a["title"], "box": bool(a.get("box")), "page": a.get("page", 1) + page_base,
-                          "verified": a.get("verified") is True, "issues": list(a.get("issues") or []),
-                          "why": list(a.get("why") or []), "T": []}
-                arts.append(target)
-            else:
-                target["verified"] = target["verified"] and a.get("verified") is True
-                target["issues"] += [x for x in (a.get("issues") or []) if x not in target["issues"]]
-                target["why"] += [x for x in (a.get("why") or []) if x not in target["why"]]
-            amap[n] = target
-        incoming = {}
+        own, header_here = {}, []                    # this photo's paragraphs, by its own article number
         for para in d.get("paras") or []:
             text = " ".join(para.get("sentences") or [])
             meta = dict(para, page=para.get("page", 1) + page_base)
@@ -547,11 +586,43 @@ def stitch(docs):
             if para.get("ocr") and not para.get("headline"):
                 shares = {k: _cut_share(text, ls) for k, ls in cut_sides.items()}
                 side = max(shares, key=shares.get) if max(shares.values()) >= 0.35 else ""
-            p = Para(text, meta, cut=side)
-            if para.get("article") is None or para["article"] not in amap:
-                header.append(p)
+            p = Para(text, meta, cut=side, far=far)
+            if para.get("article") is None:
+                header_here.append(p)
             else:
-                incoming.setdefault(id(amap[para["article"]]), (amap[para["article"]], []))[1].append(p)
+                own.setdefault(para["article"], []).append(p)
+        amap = {}
+        for n, a in enumerate(d.get("articles") or []):
+            target = None
+            if a.get("box"):
+                target = next((x for x in arts if x["box"] and _same_title(x["title"], a["title"])), None)
+            else:
+                if not a.get("continued"):
+                    target = next((x for x in arts if not x["box"] and _same_title(x["title"], a["title"])), None)
+                if target is None:
+                    target = _same_text(own.get(n) or [], [x for x in arts if not x["box"] and x["T"]])
+                if target is None and a.get("continued"):
+                    target = next((x for x in reversed(arts) if not x["box"]), None)
+            if target is None:
+                target = {"title": a["title"], "box": bool(a.get("box")), "page": a.get("page", 1) + page_base,
+                          "verified": a.get("verified") is True, "issues": list(a.get("issues") or []),
+                          "why": list(a.get("why") or []), "T": []}
+                arts.append(target)
+            else:
+                if far and not a.get("box") and any(p.head for p in own.get(n) or []):
+                    target["title"] = a["title"]          # the whole page's headline (see _merge_into)
+                target["verified"] = target["verified"] and a.get("verified") is True
+                target["issues"] += [x for x in (a.get("issues") or []) if x not in target["issues"]]
+                target["why"] += [x for x in (a.get("why") or []) if x not in target["why"]]
+            amap[n] = target
+        incoming = {}
+        header += header_here
+        for n, ps in own.items():
+            if n not in amap:
+                header += ps
+                continue
+            for p in ps:
+                incoming.setdefault(id(amap[n]), (amap[n], []))[1].append(p)
         for target, ps in incoming.values():
             if target["T"]:
                 _merge_into(target["T"], ps, stats)
@@ -566,7 +637,7 @@ def stitch(docs):
             if n not in notes:
                 notes.append(n)
         pages += [pg + page_base for pg in d.get("pages") or []]
-        page_base += last
+    pages.sort()
     # A header line repeated in several photos (a running head) is read once.
     seen, head_paras = set(), []
     for p in header:
