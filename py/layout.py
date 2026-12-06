@@ -35,6 +35,22 @@ def _subhead(text):
             and not re.search(r"\d", t))
 
 
+def _known_form(w):
+    """A word, or an inflected form of one: "quitting", "planned", "companies", "studios"."""
+    import director
+    if director._known(w):
+        return True
+    for end, adds in (("ing", ("", "e")), ("ed", ("", "e")), ("es", ("",)), ("s", ("",)), ("ies", ("y",)),
+                      ("ied", ("y",)), ("ly", ("", "le")), ("er", ("", "e")), ("ers", ("", "e"))):
+        if w.endswith(end) and len(w) - len(end) >= 3:
+            base = w[:-len(end)]
+            if any(director._known(base + x) for x in adds):
+                return True
+            if end in ("ing", "ed", "er", "ers") and len(base) >= 4 and base[-1] == base[-2] and director._known(base[:-1]):
+                return True
+    return False
+
+
 def hyphen_join(left, right):
     """Join text that ends in a hyphen at a line's end to the text that carries on. The hyphen goes when it only broke a
     word ("compa-" "nies"); it stays when it joins two words ("Buffett-" "owned", "arena-" "sized", "second-most-"
@@ -44,9 +60,13 @@ def hyphen_join(left, right):
     r = re.match(r"[a-z]+", right)
     if m and r:
         a, b = m.group(1), r.group(0)
-        whole = (a + b).lower()
-        if not director._known(whole) and ("-" in a or (len(b) >= 4 and director._known(b) and len(a) >= 4
-                                                      and (director._known(a.lower()) or (a[:1].isupper() and b.endswith(("ed", "ing")))))):
+        whole = (a.rsplit("-", 1)[-1] + b).lower()
+        # the hyphen stays only between two real words ("arena-" "sized", "second-most-" "important",
+        # "Buffett-" "owned"); a broken word ("quit-" "ting", "Vara-" "nasi", "fifth-gen-" "eration") is joined up,
+        # even when its halves happen to be in the word list
+        if not _known_form(whole) and director._known(b) and (
+                "-" in a or (len(b) >= 4 and len(a) >= 4 and
+                             ((director._known(a.lower()) and not a[:1].isupper()) or (a[:1].isupper() and b.endswith(("ed", "ing")))))):
             return left + right
     return left[:-1] + right
 

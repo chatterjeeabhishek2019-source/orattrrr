@@ -1583,6 +1583,11 @@ def start_proofread(doc, path, figures=False):
         try:
             def progress(message):
                 PROOF_JOBS[job]["message"] = message
+            if doc.get("planned") and doc.get("closeups"):
+                # a whole-page photo with close-ups (pageplan.py): every column is read again by the AI from the
+                # close-up that shows it whole, and the Mac's own reading checks it word by word (review.py)
+                PROOF_JOBS[job].update(state="done", doc=with_sensitivity(review.proofread_planned(doc, photo_path, progress)))
+                return
             work = doc
             if not doc.get("relaid"):                        # boxed stories and figures first, so articles are right before they are read
                 try:
@@ -2041,6 +2046,19 @@ class Handler(BaseHTTPRequestHandler):
             if len(docs) < 2:
                 return self._send(400, {"error": "Two or more pages are needed."})
             try:
+                # A photo of the whole page followed by close-ups of its columns: the whole page is the map, the
+                # close-ups give the text (pageplan.py). Anything else is joined as overlapping photos (stitch.py).
+                if not data.get("noplan"):
+                    try:
+                        import pageplan
+                        planned = pageplan.plan(docs, photo_path, partial=bool(data.get("partial")))
+                    except Exception as e:
+                        print("pageplan failed, joining instead: %s" % e)
+                        planned = None
+                    if planned and planned.get("retake"):
+                        return self._send(200, planned)      # a column no close-up shows whole: the page asks for one
+                    if planned:
+                        return self._send(200, with_sensitivity(planned))
                 import stitch
                 return self._send(200, stitch.stitch(docs))
             except Exception as e:

@@ -31,7 +31,10 @@ OPENERS = {"n": "In", "s": "As", "t": "It", "f": "If", "he": "The", "hen": "When
            "ore": "More", "hey": "They", "hese": "These", "hose": "Those", "ach": "Each", "ll": "All",
            "ur": "Our", "ven": "Even", "et": "Yet", "ut": "But", "nd": "And", "o": "So", "t's": "It's",
            # several capitals make a word here; these are by far the likeliest at the head of a story or section
-           "ack": "Back", "ive": "Five", "ight": "Right", "ow,": "Now,", "ix": "Six", "ine": "Nine", "en": "Ten"}
+           "ack": "Back", "ive": "Five", "ight": "Right", "ow,": "Now,", "ix": "Six", "ine": "Nine", "en": "Ten",
+           # a large "A" standing alone: what is left is a whole word (the Tips Music interview of 5 Dec 2026)
+           "few": "A few", "lot": "A lot", "year": "A year", "decade": "A decade", "couple": "A couple",
+           "string": "A string", "week": "A week", "month": "A month", "number": "A number"}
 
 _proper = None
 

@@ -42,6 +42,7 @@ Rules:
 - Join a word split by a hyphen at the end of a line. A very large first letter (a drop capital) belongs to the word that follows it.
 - If a word is blurred but you can make a good guess from the letters you see, write your best reading in square brackets, like [pomfret]. If you cannot make out even a guess, write [?]. For a figure or a money amount you are not sure of, write [?]: never guess a figure.
 - Leave out: picture captions (small text under or beside a photograph), pull quotes (a sentence set large and apart from the text), photo credits, advertisements, page numbers, running heads, and half-cut fragments of the neighbouring columns at the left or right edge of the crop.
+- If the crop holds no text of the article at all (only a picture, a caption or a neighbouring article), reply with the single word NOTHING. Never describe the picture or explain what you see: anything you write is read aloud as part of the article.
 - Put a blank line between paragraphs. Begin a block with a label when it is one of these, otherwise with no label:
   DECK: the larger introductory text under the headline
   BYLINE: the author's name line near the headline
@@ -130,10 +131,26 @@ def merge_columns(columns):
     return [m["lines"] for m in merged]
 
 
+# a remark about the picture instead of its text ("The crop contains only a picture caption and no article text, so
+# there is nothing to transcribe."): it must never be read aloud as part of the article (Varanasi page, 5 Dec 2026)
+REMARK = re.compile(r"(?i)(?:\b(?:the|this) crop\b|\btranscri(?:be|ption)\b|\bno (?:article|body) text\b|"
+                    r"\b(?:the|this) (?:image|picture|photo) (?:contains|shows) only\b)")
+
+
 def parse_reading(text):
-    """The transcription as [(label, text)]; label is DECK, BYLINE, SUB, SIGNOFF or P."""
+    """The transcription as [(label, text)]; label is DECK, BYLINE, SUB, SIGNOFF or P. A reply that is a remark about
+    the picture rather than its text gives nothing; such a remark run on after real text is cut off."""
     out = []
-    for block in re.split(r"\n\s*\n", text.replace("\r", "").strip()):
+    text = text.replace("\r", "").strip()
+    if re.fullmatch(r"(?i)\W*nothing\W*", text):
+        return []
+    for block in re.split(r"\n\s*\n", text):
+        r = REMARK.search(block)
+        if r:
+            block = block[:r.start()].rstrip()
+            block = re.sub(r"[\s(\[]*$", "", block)
+            if len(block.split()) < 4:
+                continue
         block = re.sub(r"\*{1,3}([^*\n]+?)\*{1,3}", r"\1", block.strip())     # italics marks are not text
         block = block.replace("*", "")
         if not block:
@@ -141,17 +158,48 @@ def parse_reading(text):
         m = re.match(r"^(DECK|BYLINE|SUB|SIGNOFF|VERSE)\s*:\s*(.*)$", block, re.S)
         label, body = (m.group(1), m.group(2).strip()) if m else ("P", block)
         body = re.sub(r"[ \t]*\n[ \t]*", "\n" if label == "VERSE" else " ", body)
+        if label != "VERSE":
+            # a word the AI left broken at a line's end ("contri- bution"): joined as the first reading joins it
+            import layout
+            body = re.sub(r"\b([A-Za-z]{2,})- ([a-z]{2,})\b", lambda m: layout.hyphen_join(m.group(1) + "-", m.group(2)), body)
         if body:
             out.append((label, body))
     return out
 
 
+def _overlap(prev, nxt):
+    """How many words at the start of nxt repeat the end of prev: the line at the cut between two crops of one column,
+    read in both (Gemini on the Varanasi page, 6 Dec 2026: "The number of hands needed to meet that number of hands
+    needed to meet that demand"). Up to four words must match exactly; a longer run may differ in one word."""
+    a, b = prev.split(), nxt.split()
+    for k in range(min(len(a), len(b), 16), 2, -1):
+        x, y = [_norm(w) for w in a[-k:]], [_norm(w) for w in b[:k]]
+        same = sum(1 for p, q in zip(x, y) if p and p == q)
+        if same == k or (k >= 5 and same >= k - 1 and x[0] != y[0] and x[1:] == y[1:]) or (k >= 5 and same >= k - 1 and x[-1] != y[-1] and x[:-1] == y[:-1]):
+            return k
+    # The line at the cut read whole in one crop and half in the other: "...increasingly difficult to tell what has
+    # been made" then "ingly difficult to tell what has been by hand" (Gemini, Varanasi, 6 Dec 2026). A run of five or
+    # more words that ends the one and starts the other (give or take two words) is read once.
+    x, y = [_norm(w) for w in a[-16:]], [_norm(w) for w in b[:16]]
+    m = difflib.SequenceMatcher(None, x, y, autojunk=False).find_longest_match(0, len(x), 0, len(y))
+    if m.size >= 5 and m.a + m.size >= len(x) - 2 and m.b <= 2:
+        return m.b + m.size
+    return 0
+
+
 def join_columns(columns):
     """Items of every column in reading order. A paragraph that was cut at the foot of a column and has no
-    full stop continues at the head of the next column, so they are joined."""
+    full stop continues at the head of the next column, so they are joined. Words read twice at the cut between two
+    crops are read once."""
     items = []
     for col in columns:
         for k, (label, text) in enumerate(col):
+            if k == 0 and items and label == "P" and items[-1][0] == "P":
+                cut = _overlap(items[-1][1], text)
+                if cut:
+                    text = " ".join(text.split()[cut:])
+                    if not text:
+                        continue
             if (k == 0 and label == "P" and items and items[-1][0] == "P"
                     and not re.search(r"[.!?\"”’)]$", items[-1][1].rstrip())):
                 items[-1] = ("P", re.sub(r"-$", "", items[-1][1]) + ("" if items[-1][1].endswith("-") else " ") + text)
@@ -185,6 +233,26 @@ def sentence_case(text):
 
 HANDLE = re.compile(r"\s*\(?@[A-Za-z0-9_.]{3,}\)?")           # a social-media handle: nonsense when read aloud
 AMOUNT = re.compile("(?:₹|\\$|Rs\\.?)\\s?(\\d[\\d,]*(?:\\.\\d+)?)|(?<![\\d.,])(\\d[\\d,]*(?:\\.\\d+)?)(?=\\s?(?:lakhs?|crores?|million|billion|thousand|per cent|%))")
+
+
+def _mark_holes(text, first_reading):
+    """A hole the AI left ("[?]") is a word unclear, unless the first reading has a figure in that place (the words
+    before it are followed there by digits): then it is an amount unclear, and is said so."""
+    first = re.findall(r"\S+", first_reading)
+    low = [w.lower().strip(".,;:!?\u201c\u201d\u2018\u2019'\"()") for w in first]
+
+    def mark(m):
+        before = [w.lower().strip(".,;:!?\u201c\u201d\u2018\u2019'\"()") for w in re.findall(r"\S+", text[:m.start()])][-3:]
+        # the words just before, or all but the last of them (that one may itself be misread: "fol" for "for")
+        for want, skip in ((before, 0), (before[:-1], 1)):
+            k = len(want)
+            if k < 2:
+                continue
+            for i in range(len(low) - k - skip):
+                if low[i:i + k] == want and re.search(r"\d", first[i + k + skip]):
+                    return "(amount unclear)"
+        return "(word unclear)"
+    return re.sub(r"\[\?\]", mark, text)
 
 
 def settle_amounts(text, first_reading):
@@ -326,6 +394,38 @@ def _article_paras(doc, n):
     return [p for p in doc["paras"] if p.get("article") == n and not p.get("headline")]
 
 
+def _look_all(jobs, progress):
+    """Each crop (article, column, path) read by the AI. Returns {(article, column): items or None}."""
+    done = [0]
+    readings = {}
+
+    def look(job):
+        n, c, path = job
+        try:
+            out = parse_reading(brain.ask_vision("Transcribe this column.", path, LOOK_SYSTEM))
+        except brain.BrainError as e:
+            if str(e) == "not_signed_in":
+                raise
+            out = None
+        done[0] += 1
+        progress("Looking at the photo again: %d of %d columns read." % (done[0], len(jobs)))
+        readings[(n, c)] = out
+        return out
+
+    progress("Looking at the photo again: 0 of %d columns read." % len(jobs))
+    with ThreadPoolExecutor(WORKERS) as pool:
+        list(pool.map(look, jobs))
+    # a column the AI could not read (busy, or its limit for the minute reached) is asked once more at the end: one
+    # failed column would otherwise leave the whole article with its first reading only
+    again = [j for j in jobs if readings.get((j[0], j[1])) is None]
+    if again:
+        done[0] -= len(again)
+        progress("Asking again for %d column%s." % (len(again), "" if len(again) == 1 else "s"))
+        with ThreadPoolExecutor(WORKERS) as pool:
+            list(pool.map(look, again))
+    return readings
+
+
 def proofread(doc, photo_path, progress=lambda message: None):
     """Returns a new document in which each article that could be looked at again has been re-read and
     proofread. The input document is not changed."""
@@ -341,30 +441,280 @@ def proofread(doc, photo_path, progress=lambda message: None):
                 if len(col) >= 2:
                     others = [b for (n2, c2), b in boxes.items() if n2 != n]
                     jobs.append((n, c, crop_column(img, col, folder, "a%dc%d" % (n, c), others)))
-        done = [0]
-        readings = {}
-
-        def look(job):
-            n, c, path = job
-            try:
-                out = parse_reading(brain.ask_vision("Transcribe this column.", path, LOOK_SYSTEM))
-            except brain.BrainError as e:
-                if str(e) == "not_signed_in":
-                    raise
-                out = None
-            done[0] += 1
-            progress("Looking at the photo again: %d of %d columns read." % (done[0], len(jobs)))
-            readings[(n, c)] = out
-            return out
-
-        progress("Looking at the photo again: 0 of %d columns read." % len(jobs))
-        with ThreadPoolExecutor(WORKERS) as pool:
-            list(pool.map(look, jobs))
+        readings = _look_all(jobs, progress)
     finally:
         for f in os.listdir(folder):
             os.remove(os.path.join(folder, f))
         os.rmdir(folder)
+    return _rebuild(doc, {n: len(cols) for n, cols in enumerate(merged)}, readings)
 
+
+def planned_crops(doc, resolve, folder, pieces=None):
+    """A page read as a whole-page photo plus close-ups (pageplan.py): each article's column is cut out of the close-up
+    that shows it whole, in the close-up's full detail. A column that runs over two close-ups is cut in two pieces,
+    split between lines, so no line is read twice. Returns [(article, piece number, crop path)] in reading order."""
+    import pageplan
+    places = [(c["photo"], c.get("page", 1), pageplan.Similarity(*c["T"])) for c in doc.get("closeups") or [] if c.get("T")]
+    pictures = {}
+    jobs = []
+    for n, a in enumerate(doc.get("articles") or []):
+        page, piece = a.get("page", 1), 0
+        for col in a.get("columns") or []:
+            col = sorted(col, key=lambda l: l["y"])
+            if len(col) < 2:
+                continue
+            x0, _, x1, _ = column_box(col)
+            mh = sorted(l["h"] for l in col)[len(col) // 2]
+            segs, i = [], 0
+            while i < len(col):
+                best = None
+                for name, pg, T in places:
+                    if pg != page:
+                        continue
+                    j = i
+                    while j < len(col) and pageplan._inside(T, col[j], 0.012):
+                        j += 1
+                    if j > i and (best is None or j > best[0]):
+                        best = (j, name, T)
+                if best is None:
+                    # in no close-up whole (the user chose to read on without a retake): this run of lines is cut
+                    # from the whole-page photo, enlarged; its figures are held back (the first reading has none)
+                    j = i + 1
+                    while j < len(col) and not any(pg == page and pageplan._inside(T, col[j], 0.012) for _, pg, T in places):
+                        j += 1
+                    over = (doc.get("photos") or [None] * page)[page - 1] if len(doc.get("photos") or []) >= page else None
+                    if over:
+                        segs.append((over, None, col[i:j]))
+                    i = j
+                    continue
+                segs.append((best[1], best[2], col[i:best[0]]))
+                i = best[0]
+            for s_no, (name, T, lines) in enumerate(segs):
+                last = s_no == len(segs) - 1
+                y0 = lines[0]["y"] - (0.6 if s_no == 0 else 0.25) * mh
+                y1 = lines[-1]["y"] + lines[-1]["h"] + (1.4 if last else 0.25) * mh
+                pts = [pageplan._inverse(T, x, y) if T is not None else (x, y)
+                       for x in (x0 - PAD_X, x1 + PAD_X) for y in (y0, y1)]
+                path = resolve(name)
+                if not path:
+                    continue
+                if path not in pictures:
+                    pictures[path] = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
+                img = pictures[path]
+                W, H = img.size
+                box = (max(0, int(min(p[0] for p in pts) * W)), max(0, int(min(p[1] for p in pts) * H)),
+                       min(W, int(max(p[0] for p in pts) * W)), min(H, int(max(p[1] for p in pts) * H)))
+                if box[2] - box[0] < 20 or box[3] - box[1] < 20:
+                    continue
+                crop = img.crop(box)
+                least = 700 if T is not None else 1400          # the whole page's small print, enlarged more
+                if crop.width < least:
+                    crop = crop.resize((least, int(crop.height * float(least) / crop.width)), Image.LANCZOS)
+                out = os.path.join(folder, "a%dp%d.jpg" % (n, piece))
+                crop.save(out, quality=92)
+                jobs.append((n, piece, out))
+                if pieces is not None:
+                    pieces[(n, piece)] = lines
+                piece += 1
+    return jobs
+
+
+def proofread_planned(doc, resolve, progress=lambda message: None):
+    """The second reader for a page sent as a whole-page photo plus close-ups: the AI reads every column from the
+    close-ups, and the Mac's own reading (pageplan's) checks it, as in proofread()."""
+    folder = tempfile.mkdtemp(prefix="voice_reader_crops_")
+    pieces = {}
+    try:
+        jobs = planned_crops(doc, resolve, folder, pieces)
+        readings = _look_all(jobs, progress)
+    finally:
+        for f in os.listdir(folder):
+            os.remove(os.path.join(folder, f))
+        os.rmdir(folder)
+    # a piece the AI would not read even when asked again (Gemini sometimes refuses to copy printed text) keeps the first
+    # reading, with its money figures held back: the rest of the article is still checked by both readers
+    one_reader = {}
+    for n, c, _ in jobs:
+        if readings.get((n, c)) is None:
+            text = _piece_text(pieces.get((n, c)) or [])
+            readings[(n, c)] = [("P", text)] if text else []
+            one_reader[n] = one_reader.get(n, 0) + 1
+    ncols = {}
+    for n, c, _ in jobs:
+        ncols[n] = max(ncols.get(n, 0), c + 1)
+    new = _rebuild(doc, ncols, readings, drop=("BYLINE",))
+    try:
+        closer_look(doc, new, resolve, progress)
+    except brain.BrainError as e:
+        if str(e) == "not_signed_in":
+            raise
+    for n, k in one_reader.items():
+        a = new["articles"][n]
+        a["verified"] = False
+        a["why"] = (a.get("why") or []) + ["%d part%s of a column read by one reader only" % (k, "" if k == 1 else "s")]
+        new["notes"].append("%s: %d part%s of a column could not be read a second time, so %s the first reading, with any "
+                            "amounts in %s held back." % (a["title"], k, "" if k == 1 else "s",
+                                                           "it keeps" if k == 1 else "they keep", "it" if k == 1 else "them"))
+    return new
+
+
+_MONEY = re.compile(r"\u20b9\??\s?\d[\d,.]*|\b\d[\d,.]*(?=\s*(?:crore|lakh|million|billion|cr\b))")
+
+
+def _piece_text(lines):
+    """A piece of a column as the first reading has it, its money figures marked unreadable ([?])."""
+    import layout
+    text = ""
+    for l in sorted(lines, key=lambda l: l["y"]):
+        t = l["text"].strip()
+        text = layout.hyphen_join(text, t) if text.endswith("-") else (text + " " + t).strip()
+    return _MONEY.sub("[?]", text)
+
+
+CHOOSE_SYSTEM = """The picture is a strip cut from a photograph of a newspaper column: one or two printed lines. Two readings of a few words in it disagree. Look closely and say which words are printed there. Reply with exactly the printed words, nothing else. If neither reading is right, reply with the printed words as you see them; if you cannot tell, reply [?]."""
+
+
+def _norm(w):
+    return re.sub(r"[^a-z0-9]", "", w.lower())
+
+
+def disputes(first_words, second_words, context=False):
+    """Where the two readings give different real words for the same place (each side at most three words): the
+    places a closer look must settle. Garbled words are not disputes: the clean reading wins those. With context, each
+    also carries the (up to three) words of the second reading just before it, so it is put back in its own place."""
+    sm = difflib.SequenceMatcher(None, [_norm(w) for w in first_words], [_norm(w) for w in second_words], autojunk=False)
+    out = []
+    for op, i1, i2, j1, j2 in sm.get_opcodes():
+        if op != "replace" or i2 - i1 > 3 or j2 - j1 > 3:
+            continue
+        a, b = first_words[i1:i2], second_words[j1:j2]
+        if "".join(map(_norm, a)) == "".join(map(_norm, b)):
+            continue
+        real = lambda ws: all(director._known(_norm(w)) or not _norm(w).isalpha() for w in ws if _norm(w))
+        if real(a) and real(b):
+            out.append((" ".join(a), " ".join(b)) + ((" ".join(second_words[max(0, j1 - 3):j1]),) if context else ()))
+    return out
+
+
+def closer_look(before, after, resolve, progress=lambda message: None, limit=12):
+    """The Mac's reading checks the AI's word by word. Where they give different real words, the line is cut out of the
+    close-up again, enlarged, and the AI is asked which is printed. The Mac's words are put back when the closer look
+    says so; when it agrees with neither, the AI's reading stays and the place is listed as doubtful. Changes `after`."""
+    import pageplan
+    places = [(c["photo"], c.get("page", 1), pageplan.Similarity(*c["T"])) for c in before.get("closeups") or [] if c.get("T")]
+    looked, changed, doubtful = 0, [], []
+    settled = {}                                           # article -> unreadable places the closer look settled
+    folder = tempfile.mkdtemp(prefix="voice_reader_look_")
+    try:
+        for n, a in enumerate(after.get("articles") or []):
+            A = [w for p in _article_paras(before, n) for w in " ".join(p["sentences"]).split()]
+            mine = [p for p in after["paras"] if p.get("article") == n and not p.get("headline")]
+            B = [w for p in mine for w in " ".join(p["sentences"]).split()]
+            lines = [l for col in (before["articles"][n].get("columns") or []) for l in col] if n < len(before.get("articles") or []) else []
+            for first, second, lead_in in disputes(A, B, context=True)[:limit]:
+                key = " ".join(_norm(w) for w in first.split())
+                line = next((l for l in lines if key and key in " ".join(_norm(w) for w in l["text"].split())), None)
+                spot = next(((name, T) for name, pg, T in places if line and pg == a.get("page", 1)
+                             and pageplan._inside(T, line, 0.012)), None)
+                if not spot or not resolve(spot[0]):
+                    continue
+                name, T = spot
+                img = ImageOps.exif_transpose(Image.open(resolve(name))).convert("RGB")
+                W, H = img.size
+                pts = [pageplan._inverse(T, x, y) for x in (line["x"] - 0.01, line["x"] + line["w"] + 0.01)
+                       for y in (line["y"] - 0.8 * line["h"], line["y"] + 1.8 * line["h"])]
+                box = (max(0, int(min(p[0] for p in pts) * W)), max(0, int(min(p[1] for p in pts) * H)),
+                       min(W, int(max(p[0] for p in pts) * W)), min(H, int(max(p[1] for p in pts) * H)))
+                crop = img.crop(box)
+                crop = crop.resize((crop.width * 2, crop.height * 2), Image.LANCZOS)
+                path = os.path.join(folder, "look%d.jpg" % looked)
+                crop.save(path, quality=92)
+                looked += 1
+                progress("Looking closer where the two readings differ (%d)." % looked)
+                said = brain.ask_vision('One reading says "%s", the other says "%s". Which words are printed?' % (first, second),
+                                        path, CHOOSE_SYSTEM).strip().strip('"\u201c\u201d')
+                if _norm(said.replace(" ", "")) == _norm(second.replace(" ", "")):
+                    continue                                   # the AI's reading stands
+                if _norm(said.replace(" ", "")) == _norm(first.replace(" ", "")):
+                    # put back in its own place: after the words that come before it (the same "(amount unclear)"
+                    # may stand twice in a paragraph, and the other one may still be unsettled)
+                    for p in mine:
+                        joined = " ".join(p["sentences"])
+                        spot = (lead_in + " " + second) if lead_in else second
+                        if spot in joined and joined.count(spot) == 1:
+                            p["sentences"] = extract.sentences(joined.replace(spot, ((lead_in + " ") if lead_in else "") + first, 1))
+                            changed.append("\u201c%s\u201d \u2192 \u201c%s\u201d" % (second, first))
+                            if re.fullmatch(r"\((?:word|amount) unclear\)", second):
+                                settled[n] = settled.get(n, 0) + 1
+                            break
+                    continue
+                doubtful.append("%s: \u201c%s\u201d or \u201c%s\u201d?" % (a["title"], second, first))
+    finally:
+        for f in os.listdir(folder):
+            os.remove(os.path.join(folder, f))
+        os.rmdir(folder)
+    if looked:
+        note = "Where the two readings gave different words, the close-up was looked at again: %d place%s" % (looked, "" if looked == 1 else "s")
+        if changed:
+            note += "; the Mac's reading was right at %s" % ", ".join(changed)
+        after["notes"].append(note + ".")
+    for n, k in settled.items():
+        a = after["articles"][n]
+        why = []
+        for r in a.get("why") or []:
+            m = re.match(r"(\d+) places? that could not be read$", r)
+            if m:
+                left = int(m.group(1)) - k
+                if left <= 0:
+                    continue
+                r = "%d place%s that could not be read" % (left, "" if left == 1 else "s")
+            why.append(r)
+        a["why"] = why
+        if not why:
+            a["verified"] = True
+        after["notes"].append("%s: %d place%s that could not be read %s settled by the closer look, where both readings agree."
+                              % (a["title"], k, "" if k == 1 else "s", "was" if k == 1 else "were"))
+    if doubtful:
+        after["notes"].append("Still doubtful, please check against the page: " + " | ".join(doubtful))
+        for a in after.get("articles") or []:
+            if any(d.startswith(a["title"] + ":") for d in doubtful):
+                a["verified"] = False
+                a["why"] = (a.get("why") or []) + ["a word the two readings disagreed on"]
+
+
+def _pair_like_first(paragraphs, first, title):
+    """A boxed panel (a Q&A "In brief"): the second reading gives each question and its answer as separate lines,
+    while the first reading joined them ("A recent film he enjoyed: 'Ramayana'."). Two paragraphs in a row that
+    together match one first-reading paragraph are joined the same way; a repeat of the box's title is dropped."""
+    def sim(x, y):
+        return difflib.SequenceMatcher(None, x.lower(), y.lower()).ratio()
+    paragraphs = [p for p in paragraphs if p.strip().strip(".:").lower() != title.strip().lower()]
+    out, i = [], 0
+    while i < len(paragraphs):
+        p = paragraphs[i]
+        if i + 1 < len(paragraphs) and len(p) < 160:
+            q, ans = p.strip(), paragraphs[i + 1].strip()
+            both = q + " " + ans
+            best_both = max((sim(both, f) for f in first), default=0)
+            best_one = max((max(sim(q, f), sim(ans, f)) for f in first), default=0)
+            if best_both >= 0.75 and best_both > best_one:
+                if q[-1:] == "." and not q.endswith("..."):
+                    q = q[:-1] + ":"
+                elif q[-1:] not in "?:":
+                    q += ":"
+                out.append(q + " " + ans + ("" if ans[-1:] in ".!?" else "."))
+                i += 2
+                continue
+        out.append(p)
+        i += 1
+    # the same words as a first-reading line, with its stops and colons lost ("A recent film he enjoyed 'Ramayana'",
+    # Gemini on the Tips page, 6 Dec 2026): the first reading's punctuation is kept, so it is read aloud as a pair
+    same = {tuple(_norm(w) for w in f.split()): f for f in first}
+    return [same.get(tuple(_norm(w) for w in o.split()), o) for o in out]
+
+
+def _rebuild(doc, ncols, readings, drop=()):
+    articles = doc.get("articles") or []
     new = copy.deepcopy(doc)
     log, doubts_all = [], []
     rebuilt = {}
@@ -375,12 +725,12 @@ def proofread(doc, photo_path, progress=lambda message: None):
         mine = _article_paras(doc, n)
         front = min(int(a.get("front") or 0), len(mine))
         first = [" ".join(p["sentences"]) for p in mine]
-        cols = [readings.get((n, c)) for c in range(len(merged[n])) if (n, c) in readings]
+        cols = [readings.get((n, c)) for c in range(ncols.get(n, 0)) if (n, c) in readings]
         if not cols or any(c is None for c in cols):
             log.append("%s: could not be looked at again; the first reading is kept." % title)
             why[n] = ["its columns could not be read a second time"]
             continue
-        items = join_columns(cols)
+        items = [(l, t) for l, t in join_columns(cols) if l not in drop]
         # A paragraph whose words are found in another article's first reading and hardly in this one's was read
         # from a neighbouring column: it is left out.
         mine_words = set(_words(" ".join(first)))
@@ -422,6 +772,8 @@ def proofread(doc, photo_path, progress=lambda message: None):
             if best < 0.6:
                 kept.append(first[k])
         paragraphs = kept + [t for l, t in new_texts]
+        if a.get("box"):
+            paragraphs = _pair_like_first(paragraphs, first, title)
         handles = sum(len(HANDLE.findall(p)) for p in paragraphs)
         paragraphs = [HANDLE.sub("", p) for p in paragraphs]
         # a byline's e-mail address, cut short by the edge of the column ("Pooja Singh pooja.s")
@@ -456,7 +808,7 @@ def proofread(doc, photo_path, progress=lambda message: None):
         # what is left: a doubtful word is kept as read; whatever is still a hole is marked, and the article is held back
         guessed = sum(len(re.findall(r"\[[^\]?\[]+\]", p)) for p in paragraphs)
         holes = sum(p.count("[?]") for p in paragraphs)
-        paragraphs = [re.sub(r"\[([^\]?\[]+)\]", r"\1", re.sub("\\[?\u20b9\\s?\\[?\\?\\]\\]?", "(amount unclear)", p)).replace("[?]", "(word unclear)")
+        paragraphs = [_mark_holes(re.sub(r"\[([^\]?\[]+)\]", r"\1", re.sub("\\[?\u20b9\\s?\\[?\\?\\]\\]?", "(amount unclear)", p)), " ".join(first))
                       for p in paragraphs]
         if guessed:
             article_log.append("%d blurred word%s read from the photo with some doubt" % (guessed, "" if guessed == 1 else "s"))

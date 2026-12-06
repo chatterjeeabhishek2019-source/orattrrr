@@ -35,7 +35,7 @@ async function boot(msg) {
 // The image libraries (15 MB) are fetched only when a photo is first opened or looked at, then kept for next time.
 const PHOTO_NAME = /\.(jpe?g|png|tiff?|webp|heic)$/i;
 function needsKit(msg) {
-  if (msg.path.startsWith("/api/photo") || msg.path === "/api/gap-crop" || msg.path === "/api/proofread") return true;
+  if (msg.path.startsWith("/api/photo") || msg.path === "/api/gap-crop" || msg.path === "/api/proofread" || msg.path === "/api/stitch") return true;
   return msg.path === "/api/load" && PHOTO_NAME.test(decodeURIComponent((msg.headers || {})["X-Filename"] || ""));
 }
 function photoKit() {

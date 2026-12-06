@@ -198,3 +198,75 @@ def read(path, ask):
     what = "" if not deg else "upside down" if deg == 180 else "on its side"
     return [{"page": 1, "text": page_text(lines), "ocr": True, "lines": lines, "aspect": W / float(H),
              "px": H, "map": colour_map(img)}], what
+
+
+# ------------------------------------------------------------------ a closer look at parts of a photo (pageplan.py)
+SHEET_MAX = 4096                                   # the tallest picture sent; more regions go in another
+SHEET_GAP = 40                                     # white between two regions, so no line runs from one into the next
+CROP_MAX_W = 2000
+
+
+def read_regions(path, regions, ask):
+    """The Mac's extract.read_regions, with Google: each region (x0, y0, x1, y1, scale), in fractions of the photo, is
+    cut out and enlarged, and all of a photo's regions are stacked on one white sheet, so a closer look costs one
+    request, not one per region. Google reads small print well, so the Mac's enlargements (made for its own reader)
+    are toned down: x2 becomes x1.33, x6 becomes x3. Returns one list of lines per region, positioned on the photo."""
+    from PIL import Image
+    out = [[] for _ in regions]
+    if not regions:
+        return out
+    img = Image.open(path).convert("RGB")
+    W, H = img.size
+    crops = []                                     # (region index, crop box in pixels, enlargement, picture)
+    for i, (x0, y0, x1, y1, scale) in enumerate(regions):
+        box = (int(max(0.0, x0) * W), int(max(0.0, y0) * H), int(math.ceil(min(1.0, x1) * W)), int(math.ceil(min(1.0, y1) * H)))
+        bw, bh = box[2] - box[0], box[3] - box[1]
+        if bw < 4 or bh < 4:
+            continue
+        s = max(1.0, min(float(scale) / 1.5, 3.0, CROP_MAX_W / float(bw), (SHEET_MAX - 2 * SHEET_GAP) / float(bh)))
+        crops.append((i, box, s, img.crop(box).resize((max(1, int(bw * s)), max(1, int(bh * s))), Image.LANCZOS)))
+    sheets, sheet, height = [], [], SHEET_GAP
+    for c in crops:
+        if sheet and height + c[3].size[1] + SHEET_GAP > SHEET_MAX:
+            sheets.append(sheet)
+            sheet, height = [], SHEET_GAP
+        sheet.append((c, height))
+        height += c[3].size[1] + SHEET_GAP
+    if sheet:
+        sheets.append(sheet)
+    for sheet in sheets:
+        SW = max(c[3].size[0] for c, _ in sheet) + 2 * SHEET_GAP
+        SH = sheet[-1][1] + sheet[-1][0][3].size[1] + SHEET_GAP
+        page = Image.new("RGB", (SW, SH), "white")
+        for c, top in sheet:
+            page.paste(c[3], (SHEET_GAP, top))
+        buf = io.BytesIO()
+        page.save(buf, "JPEG", quality=92)
+        for l in lines_of(words_of(ask(buf.getvalue())), SW, SH):
+            lx, ly, lw, lh = l["x"] * SW, l["y"] * SH, l["w"] * SW, l["h"] * SH
+            mid = ly + lh / 2
+            for (i, box, s, pic), top in sheet:
+                if not top <= mid < top + pic.size[1]:
+                    continue
+                if ly < top - 0.3 * lh or ly + lh > top + pic.size[1] + 0.3 * lh:
+                    break                          # runs across two regions: not one line of either
+                px, py = (lx - SHEET_GAP) / s + box[0], (ly - top) / s + box[1]
+                out[i].append(dict(l, x=px / W, y=py / H, w=lw / s / W, h=lh / s / H))
+                break
+    for lines in out:
+        lines.sort(key=lambda l: (l["y"], l["x"]))
+    return out
+
+
+def fingerprint(jpeg):
+    """A picture's size and a coarse 16 x 16 grey copy: the same picture saved by another JPEG encoder still matches.
+    Used only by the test page, to find the stand-in reply kept for a picture."""
+    from PIL import Image
+    img = Image.open(io.BytesIO(jpeg))
+    return [img.size[0], img.size[1]] + list(img.convert("L").resize((16, 16), Image.BOX).getdata())
+
+
+def fingerprint_distance(a, b):
+    if abs(a[0] - b[0]) > 2 or abs(a[1] - b[1]) > 2:
+        return float("inf")
+    return sum(abs(x - y) for x, y in zip(a[2:], b[2:])) / float(len(a) - 2)

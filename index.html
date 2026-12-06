@@ -155,6 +155,14 @@
   h1.big .ln > span { display: inline-block; transform: translateY(108%); transition: transform 1.35s var(--ease) var(--d, 0s); }
   h1.big em { font-style: italic; color: var(--soft); }
   html[data-contrast="max"] h1.big em { color: var(--ink); }
+  #retakeDialog .sheet { padding: 28px 32px 40px; }
+  #retakeText { font: 400 17px/1.5 var(--read); margin: 22px 0 0; }
+  .retakepic { position: relative; margin: 18px 0 22px; }
+  .retakepic img { display: block; width: 100%; height: auto; border: var(--hair) solid var(--line2); }
+  .retakepic .box { position: absolute; border: 3px solid var(--bad); background: rgba(229, 72, 77, .14); }
+  #retakeAdd { cursor: pointer; }
+  @media (max-width: 720px) { #retakeDialog { inset: auto 0 0 0; width: 100vw; height: auto; max-height: 92vh; max-height: 92svh; margin: 0; overflow-y: auto; border-left: 0; border-top: var(--hair) solid var(--line2); } }
+  .photohint { margin: 14px 0 0; max-width: 52ch; font: 400 15px/1.5 var(--ui); color: var(--soft); }
   .lede { margin: min(3vh, 26px) 0 0; max-width: 34ch; font: italic 400 clamp(16px, 1.4vw, 19px)/1.5 var(--read); color: var(--soft); }
   html[data-contrast="max"] .lede { font-style: normal; }
   [data-rv] { opacity: 0; transform: translateY(16px); filter: blur(8px); transition: opacity 1.2s var(--ease) var(--d, 0s), transform 1.2s var(--ease) var(--d, 0s), filter 1.2s var(--ease) var(--d, 0s); }
@@ -839,6 +847,7 @@
       <form class="paste" id="pasteForm"><textarea id="pasteIn" rows="1" aria-label="Paste one or more links, or text" placeholder="Paste a link, or any text"></textarea><button type="submit" aria-label="Read it"><svg class="i" viewBox="0 0 24 24"><path d="M4 12h15M14 7l5 5-5 5"/></svg></button></form>
       <div class="done" role="status"><span class="spin"></span><span id="busyText">Opening…</span></div>
     </div>
+    <p class="photohint" data-rv style="--d:.8s">A newspaper page? Send one photo of the whole page first, then close-ups of its columns.</p>
     <p class="heromsg" id="heroMsg" role="alert"></p>
     <section class="recent hidden" id="recent" aria-label="Continue listening" data-rv style="--d:.9s">
       <div class="rh"><span>Continue listening</span><button type="button" id="forgetRecent">Forget these</button></div>
@@ -1041,6 +1050,14 @@
   <input type="text" id="gapValue" autocomplete="off">
   <p class="note" id="gapHint"></p>
   <div class="heldrow"><button class="btn primary" id="gapSave" type="button">Use this</button><button class="btn" id="gapAgain" type="button">Re-upload a better photo instead</button></div>
+</div></dialog>
+
+<dialog id="retakeDialog" aria-label="One more close-up"><div class="sheet">
+  <header class="kh"><div><span class="cap kick">Before reading</span><h3>One more close-up</h3></div><button class="tbtn sq" id="retakeClose" aria-label="Close"><svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></header>
+  <p id="retakeText"></p>
+  <div class="retakepic" id="retakePic"></div>
+  <div class="heldrow"><label class="btn primary" id="retakeAdd">Add the close-up<input id="retakeFile" type="file" class="hidden" multiple accept=".png,.jpg,.jpeg,.heic,.tif,.tiff"></label><button class="btn" id="retakeAnyway" type="button">Read without it</button></div>
+  <p class="note">Read without it: the outlined part is read from the whole-page photo, where the print is small, and any figures in it are held back.</p>
 </div></dialog>
 
 <dialog id="editDialog" aria-label="Edit a sentence"><div class="sheet">
@@ -1459,16 +1476,19 @@ function mergeDocs(docs) {
   if (withPhoto.length) { out.photo = withPhoto[0].photo; out.proofread = withPhoto.every((d) => d.proofread); }
   return out;
 }
-async function joinDocs(docs) {
+async function joinDocs(docs, opts) {
+  opts = opts || {};
   // Photos of one long article usually overlap (the same columns in two shots, a sidebar in three). The Mac lines them up
   // word by word and reads the overlap once, filling a word one photo could not read from another (stitch.py). Pages that
   // are not photos, or any problem joining them, fall back to putting the pages one after another.
   const merged = mergeDocs(docs);
   if (docs.length < 2 || !docs.every((d) => (d.paras || []).some((p) => p.ocr))) return merged;
   try {
-    const r = await fetch("/api/stitch", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ docs }) });
+    say("Putting the page together…");
+    const r = await fetch("/api/stitch", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ docs, partial: !!opts.partial }) });
     if (!r.ok) return merged;
     const out = await r.json();
+    if (out && out.retake) return opts.retakeOk ? { retake: out.retake } : merged;
     if (!out || !(out.paras || []).length) return merged;
     out.parts = merged.parts; if (merged.photo) { out.photo = merged.photo; out.proofread = merged.proofread; }
     return out;
@@ -1482,14 +1502,78 @@ async function loadFiles(files) {
   pendingKind = kind;
   stop(); say("Opening " + files.length + " files…"); heroBusy("Opening " + files.length + " files…");
   try {
-    let docs = [];
-    for (const f of files.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))) docs.push(await (await sendFile(f)).json());
+    // In the order of their names (a phone names photos by the time they were taken, so the whole page, taken
+    // first, comes first). Two are read at a time: each photo is also read again in close-up sections, about 15 to 25
+    // seconds a photo.
+    files = files.slice().sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    let docs = new Array(files.length);
+    let next = 0, done = 0;
+    const worker = async () => {
+      while (next < files.length) {
+        const i = next++;
+        docs[i] = await (await sendFile(files[i])).json();
+        done++;
+        say("Read " + done + " of " + files.length + " photos…"); heroBusy("Read " + done + " of " + files.length + " photos…");
+      }
+    };
+    await Promise.all([worker(), worker()]);
+    const bad = docs.find((d) => d && d.error);
+    if (bad) throw new Error(bad.error);
     // Pages of a newspaper go in the order of the numbers printed on them (08, 09), whatever the files are called.
     const nums = docs.map((d) => d.printedPage);
     if (nums.every((n) => n) && new Set(nums).size === nums.length) docs = docs.slice().sort((a, b) => a.printedPage - b.printedPage);
-    show(await joinDocs(docs));
+    await finishPage(docs, false);
   } catch (e) { heroFail(e.message); say(e.message, true); }
 }
+// A whole-page photo with close-ups: if a column runs off the close-ups, the page asks for one more close-up of it
+// (pageplan.coverage) instead of guessing it from the small print. The photos already read are kept.
+let retakeDocs = null;
+async function finishPage(docs, partial) {
+  heroBusy("Putting the page together…");
+  const j = await joinDocs(docs, { retakeOk: !partial, partial });
+  if (j.retake) return askRetake(docs, j.retake);
+  show(j);
+}
+function askRetake(docs, r) {
+  retakeDocs = docs;
+  $("drop").classList.remove("got");
+  say(r.message, true);
+  $("retakeText").textContent = r.message;
+  const pic = $("retakePic"), first = r.asks[0];
+  pic.innerHTML = "";
+  const img = new Image();
+  img.alt = "The whole-page photo, with the part to photograph again outlined";
+  fetch("/api/photo?name=" + encodeURIComponent(first.photo) + "&w=1400")
+    .then((r) => { if (!r.ok) throw 0; return r.blob(); })
+    .then((b) => { img.src = URL.createObjectURL(b); }).catch(() => {});
+  pic.appendChild(img);
+  for (const a of r.asks.filter((x) => x.photo === first.photo)) {
+    const b = document.createElement("div");
+    b.className = "box";
+    Object.assign(b.style, { left: a.box.x * 100 + "%", top: a.box.y * 100 + "%", width: a.box.w * 100 + "%", height: a.box.h * 100 + "%" });
+    pic.appendChild(b);
+  }
+  $("retakeDialog").showModal();
+}
+$("retakeFile").onchange = async (e) => {
+  const files = [...e.target.files]; e.target.value = "";
+  if (!files.length || !retakeDocs) return;
+  $("retakeDialog").close(); stop();
+  heroBusy("Reading the new close-up…");
+  try {
+    const add = [];
+    for (const f of files) { const d = await (await sendFile(f)).json(); if (d.error) throw new Error(d.error); add.push(d); }
+    await finishPage(retakeDocs.concat(add), false);
+  } catch (err) { heroFail(err.message); say(err.message, true); }
+};
+$("retakeAnyway").onclick = async () => {
+  $("retakeDialog").close();
+  try { await finishPage(retakeDocs, true); } catch (err) { heroFail(err.message); say(err.message, true); }
+};
+$("retakeClose").onclick = () => {
+  $("retakeDialog").close();
+  heroFail("The page is waiting for one more close-up. Upload all the photos again with it.");
+};
 const loadFile = (file) => loadFiles(file ? [file] : []);
 $("file").onchange = (e) => { loadFiles(e.target.files); e.target.value = ""; };
 const drop = $("drop");
@@ -1900,7 +1984,7 @@ function show(d, how) {
   const multi = d.pages.length > 1;
   $("pageTools").classList.toggle("hidden", !multi);
   if (multi) { $("pageFrom").value = d.pages[0]; $("pageTo").value = $("pageFrom").max = $("pageTo").max = d.pages[d.pages.length - 1]; }
-  $("meta").textContent = (arts.length ? arts.length + " articles · " : "") + sentenceCount + " sentences" + (multi ? " · " + d.pages.length + " pages" : "") + " · " + minutes(chars, true) + " to read aloud";
+  $("meta").textContent = (arts.length ? arts.length + (arts.length === 1 ? " article · " : " articles · ") : "") + sentenceCount + " sentences" + (multi ? " · " + d.pages.length + " pages" : "") + " · " + minutes(chars, true) + " to read aloud";
   $("privacy").classList.remove("hidden"); $("reader").classList.remove("hidden");
   $("selectAll").checked = false; $("selectAll").indeterminate = false; $("readTicked").disabled = true;
   webCloud(); progress();
@@ -2419,7 +2503,13 @@ async function runProofread() {
   let photos = [], senseFailed = "";
   try {
     let result;
-    if (doc.parts) {
+    if (doc.planned) {
+      // A whole-page photo with close-ups (pageplan.py): the close-ups were already read zoomed in, column by column,
+      // and checked against each other. What remains is the read-through for sense, which looks again at the
+      // close-up that shows any passage that does not make sense.
+      result = doc.closeups ? await proofreadOne(doc, "") : doc;
+      photos = (doc.photos || [doc.photo]).slice();
+    } else if (doc.parts) {
       const parts = doc.parts.slice(), todo = parts.map((d, i) => i).filter((i) => parts[i].photo && !parts[i].proofread);
       for (const [n, i] of todo.entries()) {
         try { parts[i] = await proofreadOne(parts[i], "page " + (n + 1) + " of " + todo.length + ": "); }

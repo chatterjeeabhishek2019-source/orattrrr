@@ -56,6 +56,9 @@ class _SerialPool:
 
 
 _cf.ThreadPoolExecutor = _SerialPool
+# The Mac reads each photo a second time in close-up tiles (extract.zoom_pass). Here that would send dozens of tiles
+# to Google for every photo; Google reads small print well, so it is not done.
+os.environ["ORATRR_NO_ZOOM"] = "1"
 
 # The image libraries are large, so they are loaded only when a first photo is opened (photo_kit, below). Until then,
 # stand-ins keep the Mac modules' imports working.
@@ -121,6 +124,8 @@ server.with_sensitivity = with_sensitivity
 
 def reword(note):
     note = note.replace("Oratrr Lab", "Orattrrr")
+    note = note.replace("Read with on-Mac text recognition (English only)", "Read by Google's photo reader (English)")
+    note = re.sub(r"(rupee signs?) that the first reading took for a digit", r"\1 that Google read as a star", note)
     return note.replace("read with on-Mac text recognition (English only)", "read by Google's photo reader (English)")
 
 
@@ -326,22 +331,44 @@ def explain_photo(code, msg):
     return "Google could not read this photo: %s" % msg[:240]
 
 
-def _stand_in_reply():
-    """Test mode only (a page served from this computer): a reply kept beside the page, instead of asking Google."""
+def _test_file(name):
+    """Test mode only: a file kept beside the page (web/site/_test/), or None."""
     from js import XMLHttpRequest
     x = XMLHttpRequest.new()
-    x.open("GET", "_test/vision.json", False)
+    x.open("GET", "_test/" + name, False)
     x.send()
-    if x.status != 200:
+    return json.loads(x.responseText) if x.status == 200 else None
+
+
+def _nearest(index, jpeg):
+    """The entry of a stand-in index kept for this picture (matched by its fingerprint), or None."""
+    fp = vision.fingerprint(jpeg)
+    best = min(((vision.fingerprint_distance(fp, e["fp"]), e) for e in index), key=lambda t: t[0], default=(None, None))
+    return best[1] if best[0] is not None and best[0] < 6 else None
+
+
+def _stand_in_reply(jpeg):
+    """Test mode only (a page served from this computer): a reply kept beside the page, instead of asking Google. With
+    several photos (a whole page and its close-ups) each picture has its own, found by its fingerprint."""
+    index = _test_file("index.json")
+    if index:
+        e = _nearest(index, jpeg)
+        if e is None:
+            LOG.append({"photo": "no stand-in"})
+            raise extract.LoadError("Test mode has no stand-in reply for this picture.")
+        LOG.append({"photo": e["file"]})
+        return _test_file(e["file"])
+    reply = _test_file("vision.json")
+    if reply is None:
         raise extract.LoadError("Test mode has no stand-in reply for this photo.")
     LOG.append({"photo": True})
-    return json.loads(x.responseText)
+    return reply
 
 
 def _ask_vision(jpeg):
     """One picture to Google, once: the same picture asked again is answered from what was kept."""
     if TEST_VOICE:
-        return _stand_in_reply()
+        return _stand_in_reply(jpeg)
     kept = os.path.join(REPLIES, hashlib.sha1(jpeg).hexdigest() + ".json")
     try:
         with open(kept, encoding="utf-8") as f:
@@ -402,6 +429,22 @@ def _read_photo(path):
 
 
 extract._ocr = _read_photo
+# A closer look at parts of a photo (pageplan.py: a line no close-up read cleanly, a price): the parts are cut out,
+# stacked on one sheet and sent to Google as one picture (vision.read_regions).
+# As on the Mac, a closer look that fails (offline, the month's photo limit reached) finds nothing: the page is still read
+# as a whole page with close-ups, never handed back to the old joining of photos.
+
+
+def _read_regions(path, regions):
+    try:
+        return vision.read_regions(path, regions, _ask_vision)
+    except Exception:
+        return [[] for _ in regions]
+
+
+extract.read_regions = _read_regions
+import pageplan  # noqa: E402
+pageplan.GOOGLE_READER = True                      # how Google reads the rupee sign (pageplan._decide)
 
 # ------------------------------------------------------------------ Gemini sorts a photographed page (arrange.py)
 _arranged = []                                     # notes for the page being loaded: how it was sorted, what was held
@@ -491,7 +534,7 @@ def split(lines, colour_map=None, rules=None, min_articles=2):
     """A photographed page with a Gemini key: Gemini sorts Google's lines and checks the amounts. Otherwise, or if
     Gemini fails, the Mac's rules, as before."""
     jpeg = next((_photo_jpeg[id(l)] for l in lines[:50] if id(l) in _photo_jpeg), None)
-    if jpeg is not None and (gemini_key() or TEST_VOICE):
+    if jpeg is not None and (gemini_key() or TEST_VOICE) and not _rules_only[0]:
         _photo_jpeg.clear()
         try:
             found = arrange.arranged_split(lines, colour_map, base64.b64encode(jpeg).decode("ascii"), _ask_gemini, layout)
@@ -509,6 +552,7 @@ def split(lines, colour_map=None, rules=None, min_articles=2):
 
 
 layout.split = split
+_rules_only = [False]                              # True while a page's photos are sorted again by the rules (below)
 _photo_jpeg = {}                                   # id of each line of the photo just read -> the photo for Gemini
 extract._straighten = lambda path, pages: (pages, "")      # vision.py has already turned the photo, without asking Google again
 
@@ -675,7 +719,7 @@ def clear_cache():
 # The Mac asks Claude through two functions (brain.ask_claude for text, brain.ask_vision for a crop of the photo). Here
 # both go to Gemini, so the Mac's translation and proofreading run unchanged: names, numbers and amounts are still
 # masked or checked by the Mac's rules, and nothing the AI writes is read as a figure.
-AI_WAITS = (10.0, 30.0)                            # every model's free limit reached: wait, then try them all again
+AI_WAITS = (15.0, 30.0, 60.0)                          # every model's free limit reached: wait, then try them all again
 
 
 def _gemini_text(parts, system, models=None):
@@ -694,12 +738,16 @@ def _gemini_text(parts, system, models=None):
                 reply = json.loads(text)
                 return "".join(p.get("text", "") for p in reply["candidates"][0]["content"]["parts"] if not p.get("thought"))
             except (KeyError, IndexError, TypeError, ValueError):
-                raise brain.BrainError("Gemini gave no usable answer.")
+                try:                               # RECITATION: Gemini will not copy some printed text word for word
+                    why = reply["candidates"][0].get("finishReason") or (reply.get("promptFeedback") or {}).get("blockReason")
+                except Exception:
+                    why = None
+                raise brain.BrainError("Gemini gave no usable answer%s." % (" (%s)" % why if why else ""))
         if status == 429 and attempt < len(AI_WAITS):
             server.time.sleep(AI_WAITS[attempt])
             continue
         if not status:
-            raise brain.BrainError("Gemini could not be reached. Check your internet connection.")
+            raise brain.BrainError("Gemini did not answer in time, or could not be reached. Try again in a minute.")
         try:
             msg = json.loads(text)["error"]["message"]
         except Exception:
@@ -713,10 +761,27 @@ def _ask_text(prompt, system=None, model=None):
 
 
 def _ask_picture(prompt, image_path, system, model=None, timeout=None):
+    if TEST_VOICE:
+        return _stand_in_look(prompt, image_path)
     with open(image_path, "rb") as f:
         data = base64.b64encode(f.read()).decode("ascii")
     kind = "image/png" if image_path.lower().endswith(".png") else "image/jpeg"
     return _gemini_text([{"inlineData": {"mimeType": kind, "data": data}}, {"text": prompt}], system, arrange.COPYING)
+
+
+def _stand_in_look(prompt, image_path):
+    """Test mode only: Gemini's look at a crop of a photo, answered from web/site/_test/looks.json (made on the Mac by
+    web/tools/plan_standin.py, matched by the crop's fingerprint). Nothing is sent anywhere."""
+    with open(image_path, "rb") as f:
+        jpeg = f.read()
+    index = _test_file("looks.json") or []
+    e = _nearest(index, jpeg)
+    fp = vision.fingerprint(jpeg)
+    near = sorted((round(min(999.0, vision.fingerprint_distance(fp, x["fp"])), 1), x["fp"][:2]) for x in index)[:2]
+    LOG.append({"look": prompt[:60], "found": e is not None, "size": fp[:2], "near": near})
+    if e is None:
+        raise brain.BrainError("Test mode has no stand-in answer for this crop.")
+    return e["answer"]
 
 
 brain.ask_claude = _ask_text
@@ -726,7 +791,7 @@ brain.status = lambda: "ready" if gemini_key() else "not_installed"
 # pass before proofreading is not needed and would cost a request for every box on the page.
 server.regions.relayout = lambda doc, path, progress=None, find_figures=False: (doc, "")
 
-_AI_WORDS = (("Claude", "Gemini"), ("Anthropic", "Google"), ("the AI brain", "Gemini"), ("The AI brain", "Gemini"),
+_AI_WORDS = (("the Mac's reading", "Google's reading"), ("Claude", "Gemini"), ("Anthropic", "Google"), ("the AI brain", "Gemini"), ("The AI brain", "Gemini"),
              ("this Mac", "this browser"))
 
 
@@ -824,6 +889,23 @@ def _proofread(doc, photo_path, progress=lambda message: None):
 
 
 server.review.proofread = _proofread
+_mac_proofread_planned = server.review.proofread_planned
+
+
+def _proofread_planned(doc, resolve, progress=lambda message: None):
+    """A whole page with close-ups (pageplan.py): Gemini reads every column from the close-up that shows it whole, and
+    Google's reading checks it word by word (review.py), as on the Mac with Claude."""
+    def told(message):
+        progress(message)
+        _emit("proofread", message)
+    _emit("proofread", "Starting…")
+    try:
+        return _mac_proofread_planned(doc, resolve, told)
+    finally:
+        _emit("proofread", None)
+
+
+server.review.proofread_planned = _proofread_planned
 
 
 # ------------------------------------------------------------------ the bridge
@@ -851,6 +933,8 @@ def _web_routes(method, path, headers, data):
         return _reply(400, {"error": str(e)})
     except Exception as e:  # noqa: BLE001
         return _reply(500, {"error": "Could not read this file: %s" % e})
+    if path == "/api/test-log":                    # test mode only: what would have been sent, for the test page
+        return _reply(200, LOG) if TEST_VOICE else _reply(404, {"error": "Not here."})
     if path == "/api/gemini-key":
         key = (json.loads(data.decode("utf-8") or "{}").get("key") or "").strip()
         if not re.fullmatch(r"[A-Za-z0-9_.\-]{20,200}", key):       # Google's newer Gemini keys contain dots
@@ -900,10 +984,56 @@ def _web_routes(method, path, headers, data):
     return None
 
 
+def _sorted_by_rules(d):
+    """A photo's document as the Mac's rules sort it, from the lines Google already gave (nothing is sent again)."""
+    name = d.get("photo")
+    path = server.photo_path(name)
+    recall_lines([name])
+    lines = server._OCR_LINES.get(name)
+    if not path or not lines:
+        return d
+    from PIL import Image
+    img = Image.open(path)
+    W, H = img.size
+    pages = [{"page": 1, "text": vision.page_text(lines), "ocr": True, "lines": [dict(l) for l in lines],
+              "aspect": W / float(H), "px": H, "map": vision.colour_map(img)}]
+    mac_ocr, extract._ocr = extract._ocr, lambda p: pages
+    _rules_only[0] = True
+    try:
+        new = extract.load_file(path, (d.get("title") or "photo") + ".jpg")
+    except Exception:
+        return d
+    finally:
+        extract._ocr = mac_ocr
+        _rules_only[0] = False
+    return dict(d, **{k: new[k] for k in ("articles", "paras", "layout") if k in new})
+
+
+def _plan_with_rules(data):
+    """A whole page with close-ups (pageplan.py): the whole page is the map of columns, so it must be sorted the way the
+    Mac sorts it, column by column. Gemini's sorting (made when each photo was opened, for reading a photo on its own)
+    groups lines into articles, not columns, and gave the Tips page sixty "columns" and paragraphs for headlines
+    (6 Dec 2026). The photos of such a page are sorted again by the rules, from Google's lines already kept."""
+    try:
+        body = json.loads(data.decode("utf-8") or "{}")
+        docs = [d for d in (body.get("docs") or []) if isinstance(d, dict)]
+        if body.get("noplan") or len(docs) < 2 or not any(d.get("photo") for d in docs):
+            return data
+        import pageplan
+        if not pageplan.roles(docs):
+            return data
+        body["docs"] = [_sorted_by_rules(d) if d.get("photo") else d for d in docs]
+        return json.dumps(body, ensure_ascii=False).encode("utf-8")
+    except Exception:
+        return data
+
+
 def handle(method, full_path, headers_json, body):
     data = bytes(body.to_py()) if hasattr(body, "to_py") else bytes(body or b"")
     headers = json.loads(headers_json or "{}")
     path = full_path.split("?")[0]
+    if path == "/api/stitch" and (gemini_key() or TEST_VOICE):
+        data = _plan_with_rules(data)
     done = _web_routes(method, path, headers, data)
     if done is None:
         h = server.Handler.__new__(server.Handler)

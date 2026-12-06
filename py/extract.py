@@ -3,6 +3,7 @@
 
 Everything here runs on this Mac. Fetching a web link sends only the link.
 """
+import difflib
 import json
 import os
 import re
@@ -187,7 +188,8 @@ def article_document(title, source, pages, splits, notes):
     doc = build(title, source, blocks, notes)
     if articles:
         doc["articles"] = articles
-        doc["layout"] = [{"page": p["page"], "text": p["text"], "lines": p.get("lines") or [], "map": p.get("map")}
+        doc["layout"] = [{"page": p["page"], "text": p["text"], "lines": p.get("lines") or [], "map": p.get("map"),
+                          **({"aspect": p["aspect"]} if p.get("aspect") else {})}
                          for p in pages if p.get("lines")]
     return doc
 
@@ -278,6 +280,139 @@ def _ocr(path):
     if r.returncode != 0:
         raise LoadError("This file could not be opened.")
     return json.loads(r.stdout.decode("utf-8"))
+
+
+def read_regions(path, regions):
+    """Zoomed re-reading: each region (x0, y0, x1, y1, scale), in fractions of the photo, is cut out, enlarged and read
+    on its own (extract.js --regions). Returns one list of lines per region, positioned on the whole photo."""
+    import tempfile
+    if not regions:
+        return []
+    fd, spec = tempfile.mkstemp(suffix=".json")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump([list(r) for r in regions], f)
+        r = subprocess.run(["osascript", "-l", "JavaScript", HELPER, "--regions", path, spec], capture_output=True,
+                           timeout=60 + 15 * len(regions))
+        if r.returncode != 0:
+            return [[] for _ in regions]
+        return json.loads(r.stdout.decode("utf-8"))
+    except Exception:
+        return [[] for _ in regions]
+    finally:
+        os.remove(spec)
+
+
+MAX_TILES = 48
+
+
+def _overlap_share(a, b):
+    """How much two line boxes cover each other: (share of the shorter's height, share of the narrower's width)."""
+    oy = min(a["y"] + a["h"], b["y"] + b["h"]) - max(a["y"], b["y"])
+    ox = min(a["x"] + a["w"], b["x"] + b["w"]) - max(a["x"], b["x"])
+    return (max(0.0, oy) / max(1e-6, min(a["h"], b["h"])), max(0.0, ox) / max(1e-6, min(a["w"], b["w"])))
+
+
+def _known_words(text):
+    words = re.findall(r"[A-Za-z]{3,}", text)
+    return sum(director._known(w.lower()) for w in words), len(words)
+
+
+def zoom_pass(path, page):
+    """Read the photo again in overlapping tiles about one column wide and thirty lines tall, each on its own and
+    enlarged where the type is small. Read as a whole, the recogniser drops some lines outright (italic titles: the
+    Tips Music page of 5 Dec 2026 lost "HMV (now Saregama) and Music India", "Patthar Ke Phool and Phool Aur Kaante,"
+    and four more in every photo) and is unsure of others; read on its own, each tile gives them back.
+    A tile's line is added only where nothing was read, and only if it sits in a column like its neighbours (same left
+    edge as a clearly read line just above or below, body-size type), so text in a drawing does not creep in. A line
+    the first reading was unsure of is replaced by a clearly read one. Added lines carry "z": 1. Returns the lines and
+    how many were added."""
+    lines = page.get("lines") or []
+    body = [l for l in lines if l.get("c", 1) >= 0.6 and len(l["text"]) >= 20]
+    if len(body) < 12:
+        return lines, 0
+    mw = statistics.median(l["w"] for l in body)
+    mh = statistics.median(l["h"] for l in body)
+    px = page.get("px") or 0
+    scale = 2 if px and mh * px < 24 else 1                     # small type is enlarged
+    tw, th = min(1.0, 1.5 * mw), min(1.0, 30 * mh)
+    while True:
+        regions, y = [], 0.0
+        while True:
+            x = 0.0
+            while True:
+                regions.append((x, y, min(1.0, x + tw), min(1.0, y + th), scale))
+                if x + tw >= 1:
+                    break
+                x = min(x + 0.6 * tw, 1 - tw)
+            if y + th >= 1:
+                break
+            y = min(y + 0.8 * th, 1 - th)
+        if len(regions) <= MAX_TILES or th >= 1:
+            break
+        th = min(1.0, th * 1.4)
+    got = read_regions(path, regions)
+    edge = 0.25 * mh
+    seen = []
+    for (x0, y0, x1, y1, _), tile in zip(regions, got):
+        for l in tile:
+            if not l.get("text", "").strip():
+                continue
+            # a line cut by the tile's edge is read whole in a neighbouring tile
+            if (x0 > 0 and l["x"] < x0 + edge) or (x1 < 1 and l["x"] + l["w"] > x1 - edge) or \
+               (y0 > 0 and l["y"] < y0 + 0.2 * mh) or (y1 < 1 and l["y"] + l["h"] > y1 - 0.2 * mh):
+                continue
+            twin = next((s for s in seen if min(_overlap_share(s, l)) > 0.6), None)
+            if twin is None:
+                seen.append(l)
+            elif (l.get("c", 1), len(l["text"])) > (twin.get("c", 1), len(twin["text"])):
+                seen[seen.index(twin)] = l
+    out = list(lines)
+    added = 0
+
+    def in_column(l):
+        """In a column like its neighbours: the same left edge (or the same right edge, for a line ending a
+        paragraph's indent) as a clearly read body line of the same column close above or below (lining up with a
+        line in the next column proves nothing); and a few words under a column's last line are a slug or credit
+        ("Mumbai" on the Buffett page of 3 Dec 2026), not its text, so a short line needs the column going on below."""
+        near = [o for o in out if o is not l and o.get("c", 1) >= 0.6 and abs(o["y"] - l["y"]) < 3.2 * mh
+                and 0.7 * mh <= o["h"] <= 1.5 * mh
+                and min(o["x"] + o["w"], l["x"] + l["w"]) - max(o["x"], l["x"]) > 0.5 * min(o["w"], l["w"])]
+        # (a body column: a narrow box beside the text, a Q&A panel or a caption, is left as first read, or its
+        # few lines grow into a group of its own and take the columns after it, as the Tips page did on 5 Dec 2026)
+        if not any((abs(o["x"] - l["x"]) < 0.6 * mh * 3 or abs(o["x"] + o["w"] - l["x"] - l["w"]) < 0.6 * mh * 3)
+                   and o["w"] >= 0.6 * mw for o in near):
+            return False
+        return len(l["text"].split()) >= 3 or any(0 < o["y"] - l["y"] < 2.2 * mh for o in near)
+
+    for l in seen:
+        if not (0.7 * mh <= l["h"] <= 1.5 * mh) or len(l["text"].strip()) < 4:
+            continue                                            # body-size lines only; headlines read well anyway
+        hits = [o for o in out if min(_overlap_share(o, l)) > 0.3]
+        if hits:
+            weak = [o for o in hits if o.get("c", 1) < 0.6]
+            # (an unsure line would be thrown away later, so making it sure is an addition: same column checks)
+            if len(hits) == 1 and weak and _overlap_share(weak[0], l)[1] > 0.6 and in_column(l):
+                same = difflib.SequenceMatcher(None, weak[0]["text"].lower(), l["text"].lower()).ratio() >= 0.85
+                if same and l.get("c", 1) >= 0.5:
+                    # Two separate readings agree on a line each was only half sure of (italic type, mostly): it is
+                    # kept. Alone, the first reading would be thrown away as a guess.
+                    out[out.index(weak[0])] = dict(weak[0], c=0.6, z=1)
+                    added += 1
+                elif l.get("c", 1) >= 0.6:
+                    out[out.index(weak[0])] = dict(l, z=1)      # a clear reading of a line read unsure
+                    added += 1
+            continue
+        k, n = _known_words(l["text"])
+        sure = l.get("c", 1) >= 0.6 or (l.get("c", 1) >= 0.5 and len(l["text"].split()) >= 3)
+        if not sure or (n and k < 0.3 * n and l.get("c", 1) < 0.6):
+            continue
+        if not in_column(l):
+            continue
+        out.append(dict(l, z=1, c=max(l.get("c", 1), 0.6)))
+        added += 1
+    out.sort(key=lambda l: (l["y"], l["x"]))
+    return out, added
 
 
 MONTHS = "JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|SEPT|OCT|NOV|DEC|JANUARY|FEBRUARY|MARCH|APRIL|JUNE|JULY|AUGUST|SEPTEMBER|OCTOBER|NOVEMBER|DECEMBER"
@@ -375,6 +510,15 @@ def load_file(path, name):
             pages, turned = _straighten(path, pages)
             if turned:
                 notes.append("This photo was %s, so Oratrr Lab turned it upright before reading it." % turned)
+            if os.environ.get("ORATRR_NO_ZOOM") != "1":
+                try:
+                    pages[0]["lines"], added = zoom_pass(path, pages[0])
+                except Exception:
+                    added = 0
+                if added:
+                    pages[0]["text"] = "\n".join(l["text"] for l in pages[0]["lines"])
+                    notes.append("Read again in close-up sections: %d line%s the first reading missed %s been added."
+                                 % (added, "" if added == 1 else "s", "has" if added == 1 else "have"))
         scanned = sum(1 for p in pages if p["ocr"])
         unreadable = total = 0
         tiny = []
