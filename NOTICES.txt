@@ -25,3 +25,7 @@ Typefaces (fonts/)
 Signature sound (signature/)
   An original piece for solo piano, played with the Steinway grand instrument from Apple's GarageBand library,
   and the word "Orator." spoken by Google's Chirp 3 HD voice.
+
+Background music (music/)
+  Nine short instrumental tracks generated for Orattrrr with an AI music service (vidIQ), used as a quiet bed under
+  the reading when the Music switch is on.

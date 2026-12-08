@@ -1,15 +1,16 @@
 /* Orattrrr web: keeps a copy of the app on the phone, so it opens quickly and without a connection.
    Only the app's own files are kept. Calls to Google and to the link reader are never touched. */
 "use strict";
-const CACHE = "orattrrr-1b2a7dd224f8";
+const CACHE = "orattrrr-e7c07798e102";
 const PHOTO_KIT = "orattrrr-photo-kit-1";     // the image libraries: fetched when first needed, kept across updates
-const FILES = ["./", "NOTICES.txt", "SCOWL-copyright.txt", "logo.svg", "manifest.webmanifest", "webapi.js", "webui.js", "worker.js", "fonts/BodoniModa-Italic.ttf", "fonts/BodoniModa.ttf", "fonts/Jost.ttf", "fonts/Newsreader-Italic.ttf", "fonts/Newsreader.ttf", "fonts/OFL-bodonimoda.txt", "fonts/OFL-jost.txt", "fonts/OFL-newsreader.txt", "icons/apple-touch-icon.png", "icons/icon-192.png", "icons/icon-512.png", "icons/maskable-512.png", "py/arrange.py", "py/brain.py", "py/decoys.py", "py/director.py", "py/extract.py", "py/files.json", "py/layout.py", "py/pageplan.py", "py/regions.py", "py/repair.py", "py/review.py", "py/rules.py", "py/score.py", "py/sense.py", "py/server.py", "py/stitch.py", "py/trust.py", "py/vision.py", "py/webcore.py", "py/words", "signature/close.m4a", "signature/open.m4a", "signature/signature.json", "signature/turn.m4a", "vendor/pdfjs/pdf.min.js", "vendor/pdfjs/pdf.worker.min.js", "vendor/pyodide/pyodide-lock.json", "vendor/pyodide/pyodide.asm.js", "vendor/pyodide/pyodide.asm.wasm", "vendor/pyodide/pyodide.js", "vendor/pyodide/python_stdlib.zip"];
+const MUSIC = "orattrrr-music-1";             // the background music: each track kept once it has been played
+const FILES = ["./", "NOTICES.txt", "SCOWL-copyright.txt", "logo.svg", "manifest.webmanifest", "webapi.js", "webui.js", "worker.js", "fonts/BodoniModa-Italic.ttf", "fonts/BodoniModa.ttf", "fonts/Jost.ttf", "fonts/Newsreader-Italic.ttf", "fonts/Newsreader.ttf", "fonts/OFL-bodonimoda.txt", "fonts/OFL-jost.txt", "fonts/OFL-newsreader.txt", "icons/apple-touch-icon.png", "icons/icon-192.png", "icons/icon-512.png", "icons/maskable-512.png", "py/arrange.py", "py/brain.py", "py/decoys.py", "py/director.py", "py/extract.py", "py/files.json", "py/layout.py", "py/music_manifest.json", "py/pageplan.py", "py/regions.py", "py/repair.py", "py/review.py", "py/rules.py", "py/score.py", "py/sense.py", "py/server.py", "py/stitch.py", "py/trust.py", "py/vision.py", "py/webcore.py", "py/words", "signature/close.m4a", "signature/open.m4a", "signature/signature.json", "signature/turn.m4a", "vendor/pdfjs/pdf.min.js", "vendor/pdfjs/pdf.worker.min.js", "vendor/pyodide/pyodide-lock.json", "vendor/pyodide/pyodide.asm.js", "vendor/pyodide/pyodide.asm.wasm", "vendor/pyodide/pyodide.js", "vendor/pyodide/python_stdlib.zip"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: "reload" })))).then(() => self.skipWaiting()));
 });
 self.addEventListener("activate", (e) => {
-  e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k.startsWith("orattrrr-") && k !== CACHE && k !== PHOTO_KIT).map((k) => caches.delete(k))))
+  e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k.startsWith("orattrrr-") && k !== CACHE && k !== PHOTO_KIT && k !== MUSIC).map((k) => caches.delete(k))))
     .then(() => self.clients.claim()));
 });
 
@@ -38,6 +39,20 @@ self.addEventListener("fetch", (e) => {
       if (fresh.ok) await kit.put(e.request, fresh.clone());
       return fresh;
     })());
+    return;
+  }
+  if (url.pathname.endsWith(".mp3") && url.pathname.includes("/music/")) {
+    // The player asks for a piece at a time; the whole track is fetched once, kept, and the piece cut from it.
+    e.respondWith((async () => {
+      const kept = await caches.open(MUSIC);
+      let whole = await kept.match(url.href);
+      if (!whole) {
+        whole = await fetch(url.href);
+        if (!whole.ok) return whole;
+        await kept.put(url.href, whole.clone());
+      }
+      return slice(e.request, whole);
+    })().catch(() => fetch(e.request)));
     return;
   }
   e.respondWith((async () => {

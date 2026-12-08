@@ -783,7 +783,7 @@
 </style>
 <style>
 /* Orattrrr web. Parts that arrive in later stages are kept out of sight (the Mac page's scripts still expect them). */
-#overviewBtn, #overview, #privacy, #saveAudio, #npSave, #musicWrap, #npMusic, #autoProofWrap, #figWrap, #proofOffer,
+#overviewBtn, #overview, #privacy, #saveAudio, #npSave, #autoProofWrap, #figWrap, #proofOffer,
 #refine, #untidy, #discModes, #discHint, #npPriv { display: none !important; }
 /* the banners that sit with the privacy choice on the Mac sit above the text here */
 #reader > #heldBox, #reader > #proofBanner { margin: 0 0 14px; }
@@ -1443,7 +1443,7 @@ async function loaded(promise, kind) {
   stop(); say("Opening the document…"); heroBusy("Opening the document…");
   try { show(await (await promise).json()); } catch (e) { heroFail(e.message); say(e.message, true); }
 }
-const sendFile = (file) => post("/api/load", null, { method: "POST", headers: { "X-Filename": encodeURIComponent(file.name) }, body: file });
+const sendFile = (file, inSet) => post("/api/load", null, { method: "POST", headers: Object.assign({ "X-Filename": encodeURIComponent(file.name) }, inSet ? { "X-Photo-Set": "1" } : {}), body: file });
 function mergeDocs(docs) {
   // Several photos (for example, several newspaper pages) become one document.
   const out = { title: docs.length + " pages", source: "file", paras: [], pages: [], notes: [], articles: [], layout: [], sensitive: { names: 0, numbers: 0 } };
@@ -1511,7 +1511,7 @@ async function loadFiles(files) {
     const worker = async () => {
       while (next < files.length) {
         const i = next++;
-        docs[i] = await (await sendFile(files[i])).json();
+        docs[i] = await (await sendFile(files[i], true)).json();
         done++;
         say("Read " + done + " of " + files.length + " photos…"); heroBusy("Read " + done + " of " + files.length + " photos…");
       }
@@ -1562,7 +1562,7 @@ $("retakeFile").onchange = async (e) => {
   heroBusy("Reading the new close-up…");
   try {
     const add = [];
-    for (const f of files) { const d = await (await sendFile(f)).json(); if (d.error) throw new Error(d.error); add.push(d); }
+    for (const f of files) { const d = await (await sendFile(f, true)).json(); if (d.error) throw new Error(d.error); add.push(d); }
     await finishPage(retakeDocs.concat(add), false);
   } catch (err) { heroFail(err.message); say(err.message, true); }
 };
@@ -2785,7 +2785,7 @@ function startTrack(id, level, secs) {
   const now = music.el[music.cur];
   if (music.track === id && !now.paused) return setLevel(level, secs);
   const next = music.el[1 - music.cur];
-  clearInterval(next._t); next.src = "/api/track?id=" + id; next.currentTime = 0; next.volume = 0; next.play().catch(() => {});
+  clearInterval(next._t); next.src = "music/" + id + ".mp3"; next.currentTime = 0; next.volume = 0; next.play().catch(() => {});
   if (!now.paused) fade(now, 0, secs, () => now.pause());
   music.cur = 1 - music.cur; music.track = id; music.level = level;
   fade(next, volFor(level), secs);
@@ -2795,7 +2795,7 @@ function loopTrack(a, i) {
   if (i !== music.cur || a.paused || !a.duration || a._looping || a.duration - a.currentTime > 5) return;
   a._looping = true;
   const b = music.el[1 - i]; clearInterval(b._t); b.currentTime = 0; b.volume = 0; b.play().catch(() => {});
-  if (!b.src || !b.src.endsWith(music.track)) b.src = "/api/track?id=" + music.track;
+  if (!b.src || !b.src.endsWith("music/" + music.track + ".mp3")) b.src = "music/" + music.track + ".mp3";
   fade(b, volFor(music.level), 4); fade(a, 0, 4, () => { a.pause(); a._looping = false; });
   music.cur = 1 - i;
 }

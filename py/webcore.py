@@ -114,6 +114,11 @@ def with_sensitivity(doc):
         note = _arranged.pop(0)
         if note.startswith("Gemini sorted"):        # the rules' own "best guess" note no longer applies
             notes = [n for n in notes if not n.startswith("This looks like a page with several articles")]
+        if note.startswith("Gemini ("):            # Gemini read the page: the notes about Google's own reading do not apply
+            notes = [n for n in notes if not n.startswith(("This looks like a page with several articles",
+                                                           "Most of the small print could not be read",
+                                                           "About ")) and "photo reader" not in n
+                     and "amount" not in n.lower()[:40]]
         notes.append(note)
     doc["notes"] = notes
     return doc
@@ -420,11 +425,14 @@ def _read_photo(path):
     _turned.append(what)
     _read_photo.lines = pages[0]["lines"]
     _photo_jpeg.clear()
+    _page_photo.clear()
     if gemini_key() or TEST_VOICE:
         from PIL import Image
         jpeg = arrange.photo_for_gemini(Image.open(path))
         for l in pages[0]["lines"]:
             _photo_jpeg[id(l)] = jpeg
+        if not _in_set[0]:                         # vision.read has saved the photo upright, full size: Gemini reads that
+            _page_photo.append((path, pages[0]["lines"]))
     return pages
 
 
@@ -492,6 +500,7 @@ def _post_gemini(data, timeout=60000, models=None):
             _spent[model] = server.time.time()
         if status == 200 or status not in (0, 404, 429, 500, 503):
             break
+    _post_gemini.model = model
     return status, text
 
 
@@ -530,12 +539,83 @@ def _ask_gemini(body):
 _mac_split = layout.split
 
 
+def _ask_gemini_read(body):
+    """Gemini reads a whole page: the strongest reader first (arrange.READERS), answered once per photo (kept)."""
+    if TEST_VOICE:
+        reply = _test_file("gemini_read.json")
+        if reply is None:
+            raise arrange.ArrangeError("test mode has no stand-in reading")
+        LOG.append({"gemini_read": True})
+        return reply, "test"
+    kept = os.path.join(REPLIES, "gemini-read-" + hashlib.sha1(json.dumps(body, sort_keys=True).encode("utf-8")).hexdigest() + ".json")
+    try:
+        with open(kept, encoding="utf-8") as f:
+            got = json.load(f)
+            return got["reply"], got["model"]
+    except (OSError, ValueError, KeyError):
+        pass
+    status, text = _post_gemini(json.dumps(body, ensure_ascii=False), arrange.READ_TIMEOUT, models=arrange.READERS)
+    if status != 200:
+        if not status:
+            raise arrange.ArrangeError("Gemini could not be reached, or took too long")
+        try:
+            msg = json.loads(text)["error"]["message"]
+        except Exception:
+            msg = ""
+        raise arrange.ArrangeError(explain_gemini(status, msg))
+    reply = json.loads(text)
+    model = _post_gemini.model
+    os.makedirs(REPLIES, exist_ok=True)
+    with open(kept, "w", encoding="utf-8") as f:
+        json.dump({"reply": reply, "model": model}, f, ensure_ascii=False)
+    return reply, model
+
+
+def _gemini_reads(lines):
+    """layout.split's shape from Gemini's own reading of the page just photographed, or None (then Google's lines are
+    arranged as before). A note says which model read the page and what Google's check did."""
+    if not _page_photo or _in_set[0] or _rules_only[0] or not (gemini_key() or TEST_VOICE):
+        return None
+    path, google_lines = _page_photo.pop()
+    try:
+        from PIL import Image
+        reply, model = _ask_gemini_read(arrange.read_request(arrange.page_parts(Image.open(path))))
+        found = arrange.read_split(arrange.parse_reading(reply), google_lines)
+    except arrange.ArrangeError as e:
+        _arranged.append("Gemini could not read this page itself (%s), so Google's reading was used." % str(e).rstrip("."))
+        return None
+    c = found.pop("checked")
+    note = "Gemini (%s) read this page; Google's reading checked it." % _MODEL_NAMES.get(model, model)
+    if c["confirmed"] + c["held"]:
+        note += " Amounts: %d confirmed" % c["confirmed"]
+        note += (", %d held back as \"amount unclear\" because Google read different digits." % c["held"]) if c["held"] else "."
+    if c["cut"]:
+        note += " %d paragraph%s run%s off the edge of the photo." % (c["cut"], "" if c["cut"] == 1 else "s", "s" if c["cut"] == 1 else "")
+    if c["doubts"]:
+        shown = c["doubts"][:6]
+        note += (" Google did not see %s Gemini read; check %s against the page: %s%s." % (
+            "this word" if len(c["doubts"]) == 1 else "these %d words" % len(c["doubts"]),
+            "it" if len(c["doubts"]) == 1 else "them",
+            "; ".join("\u201c%s\u201d (%s)" % (w, ctx) for w, ctx in shown),
+            "" if len(c["doubts"]) <= 6 else "; and %d more" % (len(c["doubts"]) - 6)))
+    _arranged.append(note)
+    return found
+
+
+_MODEL_NAMES = {"gemini-4-hydrogen": "Gemini 4 Hydrogen", "gemini-3.8-flash": "3.8 Flash", "gemini-3.5-flash": "3.5 Flash",
+                "test": "test stand-in"}
+
+
 def split(lines, colour_map=None, rules=None, min_articles=2):
-    """A photographed page with a Gemini key: Gemini sorts Google's lines and checks the amounts. Otherwise, or if
-    Gemini fails, the Mac's rules, as before."""
+    """A photographed page with a Gemini key: Gemini reads the page itself from the full-size photo, and Google's
+    reading checks it (8 Dec 2026). If that fails, Gemini sorts Google's lines and checks the amounts. Without a key,
+    or if both fail, the Mac's rules, as before."""
     jpeg = next((_photo_jpeg[id(l)] for l in lines[:50] if id(l) in _photo_jpeg), None)
     if jpeg is not None and (gemini_key() or TEST_VOICE) and not _rules_only[0]:
         _photo_jpeg.clear()
+        found = _gemini_reads(lines)
+        if found is not None:
+            return found
         try:
             found = arrange.arranged_split(lines, colour_map, base64.b64encode(jpeg).decode("ascii"), _ask_gemini, layout)
         except arrange.ArrangeError as e:
@@ -553,6 +633,8 @@ def split(lines, colour_map=None, rules=None, min_articles=2):
 
 layout.split = split
 _rules_only = [False]                              # True while a page's photos are sorted again by the rules (below)
+_in_set = [False]                                  # True while a photo sent as one of several is read (X-Photo-Set)
+_page_photo = []                                   # (full-size upright JPEG, Google's text) of a photo for Gemini to read
 _photo_jpeg = {}                                   # id of each line of the photo just read -> the photo for Gemini
 extract._straighten = lambda path, pages: (pages, "")      # vision.py has already turned the photo, without asking Google again
 
@@ -914,6 +996,20 @@ def _reply(code, obj):
     return code, {"Content-Type": "application/json"}, json.dumps(obj, ensure_ascii=False).encode("utf-8")
 
 
+# ------------------------------------------------------------------ background music (8 Dec 2026)
+# score.py reads the music manifest from a folder beside it on the Mac; here it is one of the engine's files.
+
+def _music_library():
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "music_manifest.json"), encoding="utf-8") as f:
+            return json.load(f)["tracks"]
+    except (OSError, ValueError, KeyError):
+        return []
+
+
+server.score.library = _music_library
+
+
 def _web_routes(method, path, headers, data):
     """The few calls that work differently in a browser. None: pass the call to the Mac's server."""
     try:
@@ -924,6 +1020,7 @@ def _web_routes(method, path, headers, data):
                     return _reply(400, {"error": "Add your Google key first (Settings). Google reads the photo.", "code": "no_key"})
                 del _turned[:]
                 del _arranged[:]
+                _in_set[0] = headers.get("X-Photo-Set") == "1"
                 return None                            # the Mac's own loader, which keeps the photo for "See the photo"
             return _reply(200, server.with_sensitivity(load_file(name, data)))
         if path == "/api/load-pages":
@@ -968,7 +1065,7 @@ def _web_routes(method, path, headers, data):
             return _reply(400, {"error": "The web app reads in Cloud mode only."})
         if not server.read_key():
             return _reply(400, {"error": "Add your Google key first. It is in Settings.", "code": "no_key"})
-    elif path in ("/api/load-url", "/api/load-text", "/api/settings", "/api/key", "/api/photo", "/api/stitch"):
+    elif path in ("/api/load-url", "/api/load-text", "/api/settings", "/api/key", "/api/photo", "/api/stitch", "/api/score"):
         return None
     elif path in ("/api/translate", "/api/translate-status", "/api/translate-cancel", "/api/proofread", "/api/proofread-status",
                   "/api/sense"):
@@ -1063,6 +1160,8 @@ def handle(method, full_path, headers_json, body):
             done = done[0], done[1], json.dumps(_ai_words(json.loads(done[2])), ensure_ascii=False).encode("utf-8")
         except ValueError:
             pass
+    if path == "/api/score" and done[0] == 200:      # the cue sheet's "why" was written for the Mac
+        done = done[0], done[1], done[2].replace(b" on this Mac", b"")
     if path == "/api/read":
         prune_cache()
     return done[0], json.dumps(done[1]), done[2]

@@ -12,6 +12,7 @@ money amount on the page, for a second look at the figures Google read:
 Runs the same way in the browser and, for testing, on the Mac: `ask(body)` sends the request and returns Google's
 reply. Without a Gemini key the Mac's rules split the page as before.
 """
+import base64
 import json
 import re
 
@@ -246,3 +247,256 @@ def arranged_split(lines, colour_map, jpeg_b64, ask, layout):
     found["checked"] = {"confirmed": checked[0], "restored": checked[1], "held": checked[2],
                         "skipped": len(numbers["skip"]), "gemini_amounts": len(numbers["amounts"])}
     return found
+
+
+# ================================================================ Gemini reads the page (8 Dec 2026)
+# The user's finding: Gemini, given one photo of a whole page, reproduces it almost perfectly, while Google Vision's
+# letter-by-letter reading (sorted by Gemini above) gave many misreadings. So, with a Gemini key, Gemini now READS the
+# page from the full-size photo, and Google's reading only CHECKS it: an amount is kept only when Google read the same
+# digits; a reading that shares too few words with Google's is not trusted (Gemini may have made text up), and the
+# page falls back to the arrangement above. The strongest model goes first; when it is busy (503) or its free quota is
+# spent (429) the next is tried. Each answer is kept, so the same photo always reads the same way. Flash-Lite is not a
+# reader. Pro has no free allowance (limit 0 on the user's key, 8 Dec 2026). 3.5 Flash read the dense Mint TASTE page
+# (three articles, recipe box) word-perfect in 83 s with high thinking and the full-size photo.
+READERS = ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash")
+READ_TIMEOUT = 240000                              # a whole page with high thinking takes a minute or two
+
+READ_SYSTEM = """You are the eyes of a reading tool for a listener in India with poor eyesight. The photo shows one printed newspaper or magazine page (sometimes two facing pages). Transcribe every article on it so that it can be read aloud.
+
+Return one JSON object:
+  "header": the page's running head worth hearing once (section name, date), as short strings; may be empty
+  "articles": [{"headline": the headline as printed, on one line, "paras": [the article's paragraphs in reading order]}]
+
+Copying rules (most important):
+- Copy the words exactly as printed: the same spelling, names, numbers, dates, currency signs (₹, $, Rs) and punctuation. Do not correct, modernise, translate, summarise, shorten or add anything.
+- Each printed paragraph is one string. Join a word broken by a hyphen at the end of a line ("hospi-" + "tality" -> "hospitality"); keep real hyphens ("well-known").
+- If a word cannot be made out, write [?] in its place. Never guess a figure: an amount or number you cannot read clearly is [?].
+- If text runs off the edge of the photo or is hidden, end that paragraph with [cut off].
+- Hindi or other scripts: copy them in their own script.
+
+What to include:
+- Every article, in the order a reader would take them (top to bottom, left to right). A second story under its own headline is its own article.
+- The standfirst (the sentence or two under the headline) and the byline are the first paragraphs of the article's "paras".
+- Body text runs down one column, then continues at the top of the next column of the same article.
+- A box or panel of several short items under one label (for example "NEW ON SHELVES", "IN BRIEF", a recipe's ingredients and method) is ONE article: the label is its headline, its items are its paragraphs, in order.
+- A table or "key numbers" box beside an article: put it as its own article, each row as one paragraph.
+
+What to leave out: the masthead, page numbers, advertisements, photo captions and photo credits, pull quotes (large-type quotations that repeat the article's own words), labels on pictures, colour bars and printer's marks."""
+
+READ_SCHEMA = {"type": "OBJECT", "properties": {
+    "header": {"type": "ARRAY", "items": {"type": "STRING"}},
+    "articles": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {
+        "headline": {"type": "STRING"}, "paras": {"type": "ARRAY", "items": {"type": "STRING"}}},
+        "required": ["headline", "paras"]}}},
+    "required": ["header", "articles"]}
+
+
+TILE_W, TILE_H = 800, 1050                          # about this much of the photo per close-up
+MAX_TILES = 16
+OVERLAP_X, OVERLAP_Y = 0.06, 0.04                  # of the page, on each side of a close-up
+
+
+def page_parts(img):
+    """The request's pictures: the whole page (for the layout) and a grid of overlapping close-ups cut from the
+    full-size photo (for the words). One whole-page picture alone is shrunk by Gemini to about 1,100 image tokens, too
+    few for body type: on 8 Dec 2026 3.5 Flash then wrote "quit Ledbury" for "quit Noma" and reworded sentences. With
+    the close-ups, the same model read the same page word-perfect."""
+    import io
+
+    def jpeg(im, q):
+        buf = io.BytesIO()
+        im.convert("RGB").save(buf, "JPEG", quality=q)
+        return base64.b64encode(buf.getvalue()).decode("ascii")
+    W, H = img.size
+    cols, rows = max(1, round(W / float(TILE_W))), max(1, round(H / float(TILE_H)))
+    while cols * rows > MAX_TILES:
+        if W / cols < H / rows:
+            rows -= 1
+        else:
+            cols -= 1
+    whole = img.copy()
+    whole.thumbnail((2048, 2048))
+    parts = [{"text": "Picture 1 is the whole page. Use it for the layout: which articles there are, their columns, and the order to read them."},
+             {"inlineData": {"mimeType": "image/jpeg", "data": jpeg(whole, 85)}}]
+    if cols * rows > 1:
+        n = 2
+        for r in range(rows):
+            for c in range(cols):
+                box = (int(max(0.0, c / cols - OVERLAP_X) * W), int(max(0.0, r / rows - OVERLAP_Y) * H),
+                       int(min(1.0, (c + 1.0) / cols + OVERLAP_X) * W), int(min(1.0, (r + 1.0) / rows + OVERLAP_Y) * H))
+                parts.append({"text": "Picture %d: close-up of row %d of %d, column %d of %d of the page (it overlaps its neighbours)." % (n, r + 1, rows, c + 1, cols)})
+                parts.append({"inlineData": {"mimeType": "image/jpeg", "data": jpeg(img.crop(box), 90)}})
+                n += 1
+        parts.append({"text": "Transcribe this page. Read every word from the close-ups, where the print is sharp. Text in the overlaps appears in two close-ups: write it once."})
+    else:
+        parts.append({"text": "Transcribe this page."})
+    return parts
+
+
+def read_request(parts, thinking="high"):
+    """The request that asks Gemini to read the whole page (parts: page_parts)."""
+    return {"systemInstruction": {"parts": [{"text": READ_SYSTEM}]},
+            "contents": [{"role": "user", "parts": parts}],
+            "generationConfig": {"temperature": 0, "responseMimeType": "application/json", "responseSchema": READ_SCHEMA,
+                                 "mediaResolution": "MEDIA_RESOLUTION_HIGH", "thinkingConfig": {"thinkingLevel": thinking}}}
+
+
+def parse_reading(reply):
+    """Gemini's reply -> {"header": [...], "articles": [{"headline", "paras"}]}. Raises ArrangeError when unusable."""
+    try:
+        cand = reply["candidates"][0]
+        text = "".join(p.get("text", "") for p in cand["content"]["parts"] if not p.get("thought"))
+        data = json.loads(text[text.find("{"): text.rfind("}") + 1])
+    except (KeyError, IndexError, TypeError, ValueError):
+        why = ""
+        try:
+            why = reply["candidates"][0].get("finishReason") or ""
+        except Exception:
+            pass
+        raise ArrangeError("Gemini gave no usable reading of the page%s" % (" (%s)" % why if why else ""))
+    clean = lambda s: re.sub(r"\s+", " ", str(s or "")).strip()
+    articles = []
+    for a in data.get("articles") or []:
+        if not isinstance(a, dict):
+            continue
+        paras = [clean(p) for p in a.get("paras") or [] if clean(p)]
+        if paras:
+            articles.append({"headline": clean(a.get("headline")), "paras": paras})
+    if not articles:
+        raise ArrangeError("Gemini found no articles on the page")
+    return {"header": [clean(h) for h in data.get("header") or [] if clean(h)], "articles": articles}
+
+
+def _tokens(text):
+    return re.findall(r"[a-z]{3,}", text.lower().replace("’", "'"))
+
+
+def support(reading, vision_text):
+    """Share of Gemini's words (3+ letters) that Google also read somewhere on the page. Google reads more (adverts,
+    captions), so this only measures whether Gemini made words up, never whether it left some out."""
+    ours = set(_tokens(vision_text))
+    words = [w for a in reading["articles"] for t in [a["headline"]] + a["paras"] for w in _tokens(t)]
+    return (sum(1 for w in words if w in ours) / len(words)) if words else 0.0
+
+
+MIN_SUPPORT = 0.6
+MAX_UNSEEN = 0.002     # more of Gemini's words than this unseen by Google: not trusted (good tiled readings had 0-1 of
+                       # 1,500-2,550; untiled readings had 4 ("Ledbury", listed) and 7 (sentences reworded, refused))
+_DIGITISH = str.maketrans({"l": "1", "I": "1", "|": "1", "O": "0", "o": "0", "S": "5"})
+
+
+class Seen:
+    """Every word Google read on the page, so that each word Gemini wrote can be looked up. A word Google split across
+    two lines ("accumu-" / "late") counts, though Google's lines of different columns are interleaved."""
+    def __init__(self, lines):
+        raw = " ".join(l["text"] for l in lines)
+        joined = re.sub(r"(\w)-\s+(\w)", r"\1\2", raw)
+        self.vocab = set(w.lower() for w in re.findall(r"[A-Za-z0-9]+", raw + " " + joined))
+        self.vocab |= set(w.translate(_DIGITISH) for w in re.findall(r"[A-Za-z0-9|]+", raw) if re.search(r"\d", w) or len(w) <= 3)
+        self.squash = re.sub(r"[^a-z0-9]", "", raw.lower())
+        # the last word of each line (its hyphen may be faint or lost) and the first word of each line
+        self.heads, self.tails = set(), set()
+        for l in lines:
+            ws = re.findall(r"[A-Za-z0-9]+", l["text"])
+            if ws:
+                self.heads.add(ws[-1].lower())
+                self.tails.add(ws[0].lower())
+
+    def __contains__(self, word):
+        w = word.lower()
+        if w in self.vocab or w in self.squash:
+            return True
+        if any(w[:k] in self.heads and w[k:] in self.tails for k in range(2, len(w) - 1)):
+            return True
+        # a word broken at a line's end whose other half Google missed, or whose line the photo's edge cut short:
+        # Google read a clear piece of it (4 letters or more) at the end of a line ("jour-") or the start of one ("mpted")
+        return any(w.startswith(h) for h in self.heads if len(h) >= 4 and len(h) < len(w)) or \
+            any(w.endswith(t) for t in self.tails if len(t) >= 4 and len(t) < len(w))
+
+
+def unseen(reading, seen):
+    """[(word, a few words around it)] for each word of Gemini's that Google did not read anywhere on the page.
+    Social-media handles are left out (they are not read aloud)."""
+    out = []
+    for a in reading["articles"]:
+        for t in [a["headline"]] + a["paras"]:
+            t = re.sub(r"\(?@[A-Za-z0-9_.]+\)?", "", t)
+            for m in re.finditer(r"[A-Za-z0-9]+", t):
+                w = m.group(0)
+                if (len(w) >= 3 or w.isdigit()) and w not in seen:
+                    before, after = t[:m.start()], t[m.end():]
+                    glued_left = re.search(r"\S*$", before).group(0)
+                    glued_right = re.match(r"\S*", after).group(0)
+                    left = before[:len(before) - len(glued_left)].split()[-3:]
+                    right = after[len(glued_right):].split()[:3]
+                    out.append((w, " ".join(left + [glued_left + w + glued_right] + right)))
+    return out
+
+
+# The figures the check looks at: a currency sign before digits, or digits before a money word.
+_CHECKED = re.compile(r"(₹|Rs\.?\s?|INR\s?|US\$|\$|£|€)\s?(\d[\d,]*(?:\.\d+)?)|(?<![\d.,])(\d[\d,]*(?:\.\d+)?)"
+                      r"(?=\s?(?:lakhs?|crores?|cr\b|million|billion|trillion|bn\b))", re.I)
+
+
+def check_figures(reading, seen):
+    """Every amount Gemini read is kept only when Google read the same digits somewhere on the page (Google often turns
+    the rupee sign into a digit in front, "₹699" -> "7699", so that is allowed for); otherwise it is marked "₹?" and read
+    aloud as "amount unclear". Any other number Google did not see is said as "number unclear". [?] and [cut off] are
+    said as "word unclear" and "the rest is cut off". Changes `reading` in place; returns (confirmed, held)."""
+    digits_seen = set(re.sub(r"[^\d.]", "", w) for w in seen.vocab if re.search(r"\d", w))
+    count = {"confirmed": 0, "held": 0}
+
+    def known(d):
+        d = d.replace(",", "")
+        return d in digits_seen or d.replace(".", "") in digits_seen or any(
+            len(s) == len(d) + 1 and s.endswith(d) for s in digits_seen)
+
+    def judge(m):
+        sign, digits = (m.group(1) or "").strip(), m.group(2) or m.group(3)
+        if all(known(part) for part in re.findall(r"\d+", digits)):
+            count["confirmed"] += 1
+            return m.group(0)
+        count["held"] += 1
+        if not sign:
+            return "(amount unclear)"
+        return ("\u20b9?" if sign.upper().rstrip(". ") in ("₹", "RS", "INR") else sign + "?") + digits
+
+    def other_numbers(t):
+        def one(m):
+            if all(known(part) for part in re.findall(r"\d+", m.group(0))):
+                return m.group(0)
+            count["held"] += 1
+            return "(number unclear)"
+        # numbers not already judged as amounts (no ₹? before them, not inside a word)
+        return re.sub(r"(?<![\w?.,])\d[\d,]*(?:\.\d+)?(?![\w])", one, t)
+
+    def fix(t):
+        t = _CHECKED.sub(judge, t)
+        t = other_numbers(t)
+        t = t.replace("[cut off]", "(the rest is cut off in the photo)")
+        return re.sub(r"\[\?\]", "(word unclear)", t)
+    for a in reading["articles"]:
+        a["headline"] = fix(a["headline"])
+        a["paras"] = [fix(p) for p in a["paras"]]
+    return count["confirmed"], count["held"]
+
+
+def read_split(reading, lines):
+    """layout.split's shape from Gemini's own reading of the page, after Google's check (lines: all of Google's lines).
+    Raises ArrangeError when the reading is not supported by Google's (the caller then arranges Google's lines)."""
+    vision_text = " ".join(l["text"] for l in lines)
+    s = support(reading, vision_text)
+    if s < MIN_SUPPORT:
+        raise ArrangeError("Gemini's reading matched Google's for only %d%% of its words" % round(s * 100))
+    seen = Seen(lines)
+    doubts = unseen(reading, seen)
+    words = sum(len(re.findall(r"[A-Za-z0-9]+", t)) for a in reading["articles"] for t in [a["headline"]] + a["paras"])
+    if words and len(doubts) > max(3, MAX_UNSEEN * words):
+        raise ArrangeError("%d of Gemini's words were not on the page as Google read it" % len(doubts))
+    confirmed, held = check_figures(reading, seen)
+    arts = [{"title": a["headline"] or ((a["paras"][0][:60] + "…") if a["paras"] else "Article"), "paras": a["paras"],
+             "columns": [], "front": 0} for a in reading["articles"]]
+    cut = sum(1 for a in reading["articles"] for p in a["paras"] if p.endswith("(the rest is cut off in the photo)"))
+    words_only = [d for d in doubts if not d[0].isdigit()]
+    return {"header": reading["header"], "articles": arts,
+            "checked": {"support": round(s, 3), "confirmed": confirmed, "held": held, "cut": cut, "doubts": words_only}}
