@@ -194,12 +194,17 @@ function openMarks() {
   if (!marksHere().length) list.appendChild(el("p", "soft markempty", "No bookmarks in this document yet."));
   sheetOpen("markSheet");
 }
-// a Bookmark button beside Pace, Voice and Music in Now playing
-const markBtn = el("button", "opt"); markBtn.type = "button"; markBtn.id = "npMark";
-markBtn.innerHTML = '<span class="v"><svg class="i" viewBox="0 0 24 24" style="width:18px;height:18px"><path d="M7 4.5h10v15l-5-3.6-5 3.6z"/></svg></span><span class="cap">Bookmark</span>';
+// a Bookmark button in Now playing's transport row (webplayer.js lays the row out); a small figure counts the marks
+const markBtn = el("button", "round"); markBtn.type = "button"; markBtn.id = "npMark";
+markBtn.innerHTML = '<svg class="i" viewBox="0 0 24 24"><path d="M7 4.5h10v15l-5-3.6-5 3.6z"/></svg><span class="badge" hidden></span>';
 markBtn.onclick = openMarks;
-$("npMusic").after(markBtn);
-function paintMarkBtn() { const n = key ? marksHere().length : 0; markBtn.querySelector(".cap").textContent = n ? "Marks " + n : "Bookmark"; }
+$("npNext").after(markBtn);
+function paintMarkBtn() {
+  const n = key ? marksHere().length : 0, b = markBtn.querySelector(".badge");
+  b.hidden = !n; b.textContent = n;
+  markBtn.title = n ? "Bookmarks (" + n + ")" : "Bookmark this spot";
+  markBtn.setAttribute("aria-label", markBtn.title);
+}
 
 // ------------------------------------------------------------------ the bookshelf: books kept on this phone
 // Whole documents are kept in the browser's own database (IndexedDB: room for whole books, unlike the small store the

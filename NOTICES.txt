@@ -27,5 +27,5 @@ Signature sound (signature/)
   and the word "Orator." spoken by Google's Chirp 3 HD voice.
 
 Background music (music/)
-  Nine short instrumental tracks generated for Orattrrr with an AI music service (vidIQ), used as a quiet bed under
+  Seventeen short instrumental tracks generated for Orattrrr with an AI music service (vidIQ), used as a quiet bed under
   the reading when the Music switch is on.

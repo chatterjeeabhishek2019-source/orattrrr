@@ -822,6 +822,41 @@
 .saverow a.btn { text-decoration: none; overflow-wrap: anywhere; }
 .shelf .rl { display: flex; flex-direction: column; gap: 8px; }
 #shelfBtn { white-space: nowrap; }
+/* Now playing tray (webplayer.js, 9 Dec 2026): occasional actions in the top bar, a symmetrical transport, five options */
+.npright { display: flex; align-items: center; gap: 2px; }
+.npbar #npPage { width: 46px; height: 46px; min-height: 0; padding: 0; gap: 0; display: grid; place-items: center; } .npbar #npPage.hidden { display: none; }
+.npbar #npPage .cap { display: none; } .npbar #npPage .v { height: auto; color: var(--soft); }
+#np .transport { justify-content: space-between; gap: 6px; padding: 0 2px; }
+#np .transport .round { width: 48px; height: 48px; }
+#npMark { position: relative; }
+#npMark .badge { position: absolute; top: 4px; right: 2px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--gold); color: #fff; font: 600 10px/16px var(--ui); letter-spacing: 0; text-align: center; }
+#np .opts2 { grid-auto-columns: 1fr; column-gap: 4px; padding-top: 14px; }
+#np .opt .v { max-width: 100%; }
+#np .opt .cap { letter-spacing: .16em; }
+/* the music sheet */
+#musicSheet .mrow { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 6px 0 20px; border-bottom: var(--hair) solid var(--line); cursor: pointer; }
+#musicSheet .mrow b, #musicSheet .mvhead b { display: block; font: 400 24px/1.15 var(--display); color: var(--ink); }
+#musicSheet .mrow i { display: block; margin-top: 6px; font: italic 400 15px/1.4 var(--read); color: var(--soft); }
+.mswitch { -webkit-appearance: none; appearance: none; flex: none; width: 54px; height: 32px; border-radius: 16px; background: var(--line2); position: relative; cursor: pointer; transition: background .3s; margin: 0; }
+.mswitch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 26px; height: 26px; border-radius: 50%; background: var(--surface); box-shadow: 0 1px 3px rgba(0,0,0,.25); transition: transform .3s var(--ease); }
+.mswitch:checked { background: var(--ink); } .mswitch:checked::after { transform: translateX(22px); }
+.mswitch:focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; }
+#musicSheet .mvol { padding: 22px 0 8px; transition: opacity .3s; } #musicSheet .mvol.dim { opacity: .45; }
+#musicSheet .mvhead { display: flex; align-items: baseline; justify-content: space-between; }
+#msPct { font: var(--capw) var(--cap)/1 var(--ui); letter-spacing: .14em; color: var(--soft); font-variant-numeric: tabular-nums; }
+#musicSheet .mvline { display: flex; align-items: center; gap: 12px; margin-top: 10px; color: var(--soft); }
+#musicSheet .mvline .i { width: 22px; height: 22px; flex: none; }
+#msVol { -webkit-appearance: none; appearance: none; flex: 1; height: 44px; margin: 0; background: transparent; cursor: pointer; touch-action: pan-y; }
+#msVol::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(to right, var(--ink) var(--p, 50%), var(--line2) var(--p, 50%)); }
+#msVol::-moz-range-track { height: 4px; border-radius: 2px; background: var(--line2); } #msVol::-moz-range-progress { height: 4px; background: var(--ink); }
+#msVol::-webkit-slider-thumb { -webkit-appearance: none; width: 28px; height: 28px; margin-top: -12px; border-radius: 50%; background: var(--surface); border: 2px solid var(--ink); box-shadow: 0 1px 4px rgba(0,0,0,.2); }
+#msVol::-moz-range-thumb { width: 24px; height: 24px; border-radius: 50%; background: var(--surface); border: 2px solid var(--ink); }
+#msVol:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+#musicSheet .mvnote { margin: 8px 0 18px; font: italic 400 14px/1.4 var(--read); color: var(--faint); }
+/* the small player bar: the "n of N · time left" line stays in its own space instead of running under the buttons */
+#dock .info { min-width: 0; overflow: hidden; }
+#dock #remaining, #dock #status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+@media (max-width: 720px) { #dock #remaining { letter-spacing: .1em; } #dock .drow { gap: 10px; } }
 </style>
 </head>
 <body>
@@ -3679,5 +3714,6 @@ refreshState(true);
 </script>
 <script src="webui.js"></script>
 <script src="webbooks.js"></script>
+<script src="webplayer.js"></script>
 </body>
 </html>
