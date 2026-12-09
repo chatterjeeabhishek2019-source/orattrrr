@@ -77,6 +77,7 @@ import vision    # noqa: E402
 import arrange   # noqa: E402
 import layout    # noqa: E402
 import extract   # noqa: E402
+import books     # noqa: E402
 import brain     # noqa: E402
 import server    # noqa: E402
 
@@ -735,21 +736,51 @@ def html_document(data, title):
 def load_file(name, data):
     title, ext = os.path.splitext(os.path.basename(name))
     ext = ext.lower()
+    if ext == ".epub":
+        return books.epub_document(data, title)
+    if ext == ".docx":
+        try:
+            return books.docx_document(data, title)
+        except extract.LoadError:
+            raise
+        except Exception:
+            pass
     if ext in (".docx", ".odt"):
         try:
             text = office_text(name, data)
         except Exception:
             raise extract.LoadError("This Word file could not be opened. Save it as .docx and try again.")
-        return extract.load_text(text, title, "file")
+        return books.split_by_headings(extract.load_text(text, title, "file"))
     if ext in (".txt", ".md", ".text"):
-        return extract.load_text(decode(data), title, "file")
+        return books.split_by_headings(extract.load_text(decode(data), title, "file"))
     if ext in (".html", ".htm"):
         return html_document(data, title)
-    raise extract.LoadError("This kind of file cannot be opened here. Use PDF, Word (.docx), text or a web page.")
+    raise extract.LoadError("This kind of file cannot be opened here. Use PDF, EPUB, Word (.docx), text or a web page.")
 
 
-def load_pages(title, pages):
-    """The text of each page of a PDF, one printed line per line (taken out by the page with PDF.js)."""
+def scan_page(jpeg, W, H):
+    """One page of a scanned PDF (drawn as a picture by the page) -> its printed lines, read by Google Vision. Only the
+    lines' words and places come back: books.py then leaves out running heads and finds chapters, as for a PDF with text.
+    Counts as one photo against the month's limit; the same page asked again is answered from what was kept."""
+    if not (server.read_key() or TEST_VOICE):
+        raise extract.LoadError("Add your Google key first (Settings). Google reads scanned pages.")
+    if not W or not H:
+        raise extract.LoadError("The page picture had no size.")
+    words = vision.words_of(_ask_vision(jpeg))
+    deg = vision.turn_of(words)
+    if deg:
+        words = vision.turned_words(words, deg, W, H)
+        if deg in (90, -90):
+            W, H = H, W
+    lines = [l for l in vision.lines_of(words, W, H) if l.get("c", 1) >= 0.4 and l["text"].strip()]
+    return {"w": W, "h": H, "lines": [{"t": l["text"], "x": l["x"], "y": l["y"], "w": l["w"], "h": l["h"]} for l in lines]}
+
+
+def load_pages(title, pages, geo=None, outline=None):
+    """The text of each page of a PDF, one printed line per line (taken out by the page with PDF.js). With `geo` (each
+    line's place on its page) the page furniture is left out and the book is split into chapters (books.py)."""
+    if geo and any(p.get("lines") for p in geo):
+        return books.book_document(title, geo, outline)
     blocks, notes = [], []
     for n, text in enumerate(pages, 1):
         for para in extract.paragraphs_from_lines(text):
@@ -1025,7 +1056,12 @@ def _web_routes(method, path, headers, data):
             return _reply(200, server.with_sensitivity(load_file(name, data)))
         if path == "/api/load-pages":
             body = json.loads(data.decode("utf-8"))
-            return _reply(200, server.with_sensitivity(load_pages(body["title"], body["pages"])))
+            if body.get("scanned"):
+                doc = books.book_document(body["title"], body.get("geo") or [], body.get("outline"), ocr=True, first=int(body.get("from") or 1))
+                return _reply(200, server.with_sensitivity(doc))
+            return _reply(200, server.with_sensitivity(load_pages(body["title"], body["pages"], body.get("geo"), body.get("outline"))))
+        if path == "/api/scan-page":
+            return _reply(200, scan_page(data, int(headers.get("X-Width") or 0), int(headers.get("X-Height") or 0)))
     except extract.LoadError as e:
         return _reply(400, {"error": str(e)})
     except Exception as e:  # noqa: BLE001

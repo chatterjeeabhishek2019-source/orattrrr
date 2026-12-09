@@ -783,7 +783,7 @@
 </style>
 <style>
 /* Orattrrr web. Parts that arrive in later stages are kept out of sight (the Mac page's scripts still expect them). */
-#overviewBtn, #overview, #privacy, #saveAudio, #npSave, #autoProofWrap, #figWrap, #proofOffer,
+#overviewBtn, #overview, #privacy, #saveAudio, #autoProofWrap, #figWrap, #proofOffer,
 #refine, #untidy, #discModes, #discHint, #npPriv { display: none !important; }
 /* the banners that sit with the privacy choice on the Mac sit above the text here */
 #reader > #heldBox, #reader > #proofBanner { margin: 0 0 14px; }
@@ -805,6 +805,23 @@
 .updatebar { position: fixed; z-index: 95; left: 50%; top: 76px; transform: translateX(-50%); display: flex; gap: 12px; align-items: center;
   padding: 8px 10px 8px 16px; border: 1px solid var(--gold); background: var(--surface); color: var(--ink); font: 14px var(--ui); max-width: calc(100vw - 24px); }
 .updatebar button { font: 600 13px var(--ui); padding: 5px 12px; border: 1px solid var(--gold); background: var(--gold); color: var(--solid-ink); cursor: pointer; }
+
+/* 9 Dec 2026: chapters, bookmarks, the bookshelf, saving the audio */
+#contentsList li.ticks { display: flex; align-items: flex-start; gap: 10px; }
+#contentsList li.ticks .cbox { margin-top: 4px; flex: none; }
+#contentsList li.ticks > button { flex: 1; min-width: 0; }
+.note.resume { display: flex; flex-direction: column; gap: 10px; margin: 0 0 14px; }
+.note.resume .row { display: flex; flex-wrap: wrap; gap: 8px; }
+.markrow, .shelfitem { display: flex; align-items: stretch; gap: 6px; }
+.markrow > button:first-child, .shelfitem > button:first-child { flex: 1; min-width: 0; }
+.markdel { flex: none; width: 44px; border: 1px solid var(--line, rgba(127,127,127,.3)); background: transparent; color: var(--soft); font: 20px var(--ui); cursor: pointer; }
+.markempty, .savewhat, .savenote { margin: 4px 0 10px; font-size: 14px; }
+.savestate { margin: 4px 0 12px; font: 15px var(--ui); }
+.savestate.bad { color: var(--bad); }
+.saverow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+.saverow a.btn { text-decoration: none; overflow-wrap: anywhere; }
+.shelf .rl { display: flex; flex-direction: column; gap: 8px; }
+#shelfBtn { white-space: nowrap; }
 </style>
 </head>
 <body>
@@ -841,7 +858,7 @@
     <div id="drop" data-rv style="--d:.72s">
       <div class="acts">
         <label class="act primary" id="upLabel"><span class="n">i.</span><span class="t">Upload a document</span><span class="row"><span class="cap">PDF · Word · Photo</span><svg class="i" viewBox="0 0 24 24"><path d="M12 15.5V4M7.5 8.5 12 4l4.5 4.5M4.5 15v4.5h15V15"/></svg></span>
-          <input id="file" type="file" class="hidden" multiple accept=".pdf,.docx,.odt,.txt,.md,.html,.htm,.jpg,.jpeg,.png,.webp,.tif,.tiff,.heic,.heif"></label>
+          <input id="file" type="file" class="hidden" multiple accept=".pdf,.epub,.docx,.odt,.txt,.md,.html,.htm,.jpg,.jpeg,.png,.webp,.tif,.tiff,.heic,.heif"></label>
         <button class="act paste-act" id="pasteAct" type="button"><span class="n">ii.</span><span class="t">Paste a link or text</span><span class="row"><span class="cap">One or many</span><svg class="i" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg></span></button>
       </div>
       <form class="paste" id="pasteForm"><textarea id="pasteIn" rows="1" aria-label="Paste one or more links, or text" placeholder="Paste a link, or any text"></textarea><button type="submit" aria-label="Read it"><svg class="i" viewBox="0 0 24 24"><path d="M4 12h15M14 7l5 5-5 5"/></svg></button></form>
@@ -1145,6 +1162,27 @@
 <script>
 const $ = (id) => document.getElementById(id);
 const player = $("player");
+let interlude = null;                          // set while the player is playing a pause or the signature
+const quietUrls = new Map();
+function quietUrl(ms) {                         // a silent WAV of about this length (8 kHz, so it is tiny)
+  const n = Math.max(1, Math.round(ms / 10)) * 10;
+  if (quietUrls.has(n)) return quietUrls.get(n);
+  const rate = 8000, frames = Math.round(rate * n / 1000), buf = new ArrayBuffer(44 + frames * 2), v = new DataView(buf);
+  const w = (o, t) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+  w(0, "RIFF"); v.setUint32(4, 36 + frames * 2, true); w(8, "WAVE"); w(12, "fmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true);
+  v.setUint16(22, 1, true); v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  w(36, "data"); v.setUint32(40, frames * 2, true);
+  const url = URL.createObjectURL(new Blob([buf], { type: "audio/wav" })); quietUrls.set(n, url); return url;
+}
+function interludePlay(src, mine, after) {      // resolves true when the reading may go on
+  return new Promise((resolve) => {
+    const done = () => resolve(mine === token && playing);
+    interlude = done; playerUnit = -1;
+    player.src = src; player.playbackRate = 1;
+    player.play().then(after || null).catch(() => { if (interlude === done) { interlude = null; done(); } });
+  });
+}
+function webPause(ms, mine) { return ms > 40 ? interludePlay(quietUrl(ms), mine) : Promise.resolve(mine === token && playing); }
 let S = { female: "Kore", male: "Charon", gender: "female", pace: "unhurried", theme: "auto", textSize: 21, contrast: "standard" };
 let doc = null, flat = [], masked = null, privacy = null;
 let queue = [], qpos = -1, playing = false, token = 0, gapTimer = null;
@@ -1915,6 +1953,7 @@ function show(d, how) {
   $("overview").classList.add("hidden"); overviewText = [];
   const arts = d.articles || [];
   $("contents").classList.toggle("hidden", !arts.length); $("details").classList.toggle("noarts", !arts.length);
+  $("contents").querySelector("h2").textContent = d.book ? "Chapters" : "On this page"; $("readHeadlines").classList.toggle("hidden", !!d.book);
   $("contentsList").innerHTML = ""; $("addLinkForm").classList.toggle("hidden", d.source !== "web");
   arts.forEach((a, n) => {
     const li = el("li"), b = el("button");
@@ -1937,8 +1976,8 @@ function show(d, how) {
     if (d.pages.length > 1 && p.page !== lastPage) { root.appendChild(el("div", "pagemark", "Page " + p.page + (p.ocr ? " · scanned" : ""))); lastPage = p.page; }
     if (p.article != null && p.article !== lastArticle) {
       const n = p.article, bar = el("div", "arthead ui");
-      bar.appendChild(el("span", "chip", "Article " + (n + 1)));
-      const go = el("button", "btn", held[n] ? "Held: needs mending" : "Read this article"); go.onclick = () => readArticle(n);
+      bar.appendChild(el("span", "chip", d.book ? (n + 1) + " of " + arts.length : "Article " + (n + 1)));
+      const go = el("button", "btn", held[n] ? "Held: needs mending" : d.book ? "Read this chapter" : "Read this article"); go.onclick = () => readArticle(n);
       if (held[n]) { go.disabled = true; bar.appendChild(el("span", "chip", "Held back")); }
       else if (caution[n]) { const why = ((doc.articles || [])[n] || {}).why || [];
         const c = el("span", "chip", "Not fully double-checked: " + (why.length ? why.join("; ") : "not proofread yet")); c.title = "Read from a photo; Orattrrr says so before reading it. Use Edit text to change any words."; bar.appendChild(c); }
@@ -1984,7 +2023,7 @@ function show(d, how) {
   const multi = d.pages.length > 1;
   $("pageTools").classList.toggle("hidden", !multi);
   if (multi) { $("pageFrom").value = d.pages[0]; $("pageTo").value = $("pageFrom").max = $("pageTo").max = d.pages[d.pages.length - 1]; }
-  $("meta").textContent = (arts.length ? arts.length + (arts.length === 1 ? " article · " : " articles · ") : "") + sentenceCount + " sentences" + (multi ? " · " + d.pages.length + " pages" : "") + " · " + minutes(chars, true) + " to read aloud";
+  $("meta").textContent = (arts.length ? (d.book ? arts.filter((a) => a.title !== "Opening pages").length + " chapters · " : arts.length + (arts.length === 1 ? " article · " : " articles · ")) : "") + sentenceCount + " sentences" + (multi ? " · " + d.pages.length + " pages" : "") + " · " + minutes(chars, true) + " to read aloud";
   $("privacy").classList.remove("hidden"); $("reader").classList.remove("hidden");
   $("selectAll").checked = false; $("selectAll").indeterminate = false; $("readTicked").disabled = true;
   webCloud(); progress();
@@ -2649,7 +2688,7 @@ async function playCurrent() {
     if (music.on) await loadCues();                 // the sound design also sets the voice's pace
     const url = await fetchAudio(queue[qpos]);
     if (mine !== token || !playing) return;        // paused or moved on while preparing
-    for (const ahead of [1, 2]) if (qpos + ahead < queue.length) fetchAudio(queue[qpos + ahead]).catch(() => {});
+    for (const ahead of [1, 2, 3, 4]) if (qpos + ahead < queue.length) fetchAudio(queue[qpos + ahead]).catch(() => {});
     if (sigAllowed && !headlinesMode && isArticleStart(qpos)) {          // the signature opens the article
       sigAllowed = false; say("");
       if (!(await sigPlay("open", mine)) || mine !== token || !playing) return;
@@ -2659,7 +2698,7 @@ async function playCurrent() {
     if (mine !== token || !playing) return;
     const want = pendingSeek, frac = pendingFrac; pendingSeek = 0; pendingFrac = 0;
     sigFade();                                     // the reading never starts over the signature (normally already silent)
-    player.src = url; playerUnit = queue[qpos]; applyRate(); litK = -1;
+    interlude = null; player.src = url; playerUnit = queue[qpos]; applyRate(); litK = -1;
     if (want) player.currentTime = want;
     await player.play();
     if (want && Math.abs(player.currentTime - want) > 0.3) player.currentTime = want;
@@ -2679,6 +2718,7 @@ async function playCurrent() {
   }
 }
 player.onended = () => {
+  if (interlude) { const f = interlude; interlude = null; return f(); }
   if (!playing) return;
   const here = flat[queue[qpos]], there = flat[queue[qpos + 1]];
   qpos += 1;
@@ -2686,17 +2726,18 @@ player.onended = () => {
     // The article has ended: the signature closes it. Between two articles it is the shorter "turn" without the voice,
     // so "Orator." is heard once, in the opening that follows, never twice in a row.
     const mine = token; if (music.on) musicStop(true, 1.5); progress();
-    gapTimer = setTimeout(() => sigPlay(there ? "turn" : "close", mine).then((ok) => {
+    webPause(600, mine).then((ok) => (ok ? sigPlay(there ? "turn" : "close", mine) : false)).then((ok) => {
       if (!ok || mine !== token || !playing) return;
-      if (there) { sigAllowed = true; playCurrent(); } else finish();       // the turn hands over as it fades
-    }), 600);
+      if (there) { sigAllowed = true; playCurrent(); } else finish();
+    });
     return;
   }
   sigAllowed = true;
   // A careful reader breathes between sentences and stops longer between paragraphs and after headings.
   let gap = (!there ? 0 : here.head || there.head ? 1000 : there.para !== here.para ? 850 : 340) * gapX();
   gap += musicGap(here, there);
-  gapTimer = setTimeout(playCurrent, gap / parseFloat($("rate").value));
+  const mine = token;
+  webPause(gap / parseFloat($("rate").value), mine).then((ok) => { if (ok && mine === token && playing) playCurrent(); });
 };
 function finish() {
   musicOutro(queue.length ? flat[queue[queue.length - 1]] : null);
@@ -2704,13 +2745,13 @@ function finish() {
   const more = lastArticle != null && doc.articles && lastArticle + 1 < doc.articles.length;
   playing = false; qpos = -1; queue = []; headlinesMode = false; setIcon("play"); mark();
   say(wasHeadlines ? 'Those were the headlines. Press Space and say "article" and its number.'
-    : more ? 'End of article ' + (lastArticle + 1) + '. Press Space and say "next article" to continue.' : "Finished.");
+    : more ? (doc.book ? "End of the chapter. Tick more chapters, or choose the next one." : 'End of article ' + (lastArticle + 1) + '. Press Space and say "next article" to continue.') : "Finished.");
   lastArticleRead = lastArticle;
 }
 let lastArticleRead = null;
 function stop() {
   if (listening) closeMic();
-  token++; clearTimeout(gapTimer); player.pause(); playing = false; qpos = -1; queue = []; setIcon("play"); musicStop(true, 1); sigFade(); pendingSeek = 0;
+  token++; clearTimeout(gapTimer); interlude = null; player.pause(); playing = false; qpos = -1; queue = []; setIcon("play"); musicStop(true, 1); sigFade(); pendingSeek = 0;
   flat.forEach((f) => f.els.forEach((e) => e.classList.remove("queued", "now"))); progress();
 }
 function pausePlayback(msg) { playing = false; clearTimeout(gapTimer); player.pause(); sigFade(); setIcon("play"); musicStop(false, 0.8); say(msg || "Paused."); }
@@ -2887,20 +2928,11 @@ function isArticleStart(k) {                     // queue position k begins an a
   for (let j = 0; j < i; j++) if (flat[j].article === f.article && !isHeld(flat[j])) return false;
   return true;
 }
-function sigPlay(kind, mine) {                   // resolves true when the reading may go on, false if paused or moved
+function sigPlay(kind, mine) {                   // in the one player, like everything else (9 Dec 2026)
   if (!SIG.meta) return sigLoad().then((ok) => { if (mine !== token || !playing) return false; if (!ok) throw new Error("The signature sound could not be loaded. Check your connection and press play."); return sigPlay(kind, mine); });
   const m = SIG.meta[kind];
-  const a = SIG.els[kind], until = m.handoff || m.dur;
-  if (!a) return Promise.resolve(true);
-  return new Promise((resolve) => {
-    clearInterval(a._t); a.muted = false; a.volume = 1; a.playbackRate = 1; a.currentTime = 0;
-    let begun = 0;
-    a.play().then(() => { begun = performance.now(); sigRipple(m.onsets || []); }).catch(() => { clearInterval(iv); resolve(true); });
-    const iv = setInterval(() => {
-      if (mine !== token || !playing) { clearInterval(iv); sigFade(); return resolve(false); }
-      if (a.ended || (begun && (a.currentTime >= until || performance.now() - begun > (until + 2) * 1000))) { clearInterval(iv); resolve(true); }
-    }, 40);
-  });
+  if (!m) return Promise.resolve(true);
+  return interludePlay((window.WEBSIG && WEBSIG[kind]) || sigUrl(kind), mine, () => sigRipple(m.onsets || []));
 }
 function sigFade() {                             // a quick fade, then stopped: by count, since an iPhone ignores volume changes
   Object.values(SIG.els).forEach((a) => {
@@ -3543,7 +3575,8 @@ function npUpdate() {
   const arts = doc.articles || [], art = unit && unit.article != null ? arts[unit.article] : null;
   npSetTitle(clean(art ? art.title : doc.title) || "This page");
   $("npSrc").textContent = kindOf(doc) + (narrate() ? " · " + langName() : "");
-  $("npOf").textContent = art ? "Article " + (unit.article + 1) + " of " + arts.length : arts.length ? arts.length + " articles" : "";
+  $("npOf").textContent = doc.book ? (art ? clean(doc.title) : arts.length ? arts.filter((a) => a.title !== "Opening pages").length + " chapters" : "")
+    : art ? "Article " + (unit.article + 1) + " of " + arts.length : arts.length ? arts.length + " articles" : "";
   $("npPriv").textContent = privacy ? PRIV_NAME[privacy] : "Not yet chosen";
   $("npState").textContent = listening ? "Listening" : playing ? "Now reading" : active ? "Paused" : "Ready";
   scrubPaint(true);
@@ -3570,7 +3603,7 @@ function npUpdate() {
 // the words light up as the voice reaches them (in proportion to the clip's progress)
 function npTick() {
   cancelAnimationFrame(npRaf);
-  if (!npWords.length) return scrubPaint();
+  if (!npWords.length || interlude) return scrubPaint();
   const d = player.duration, frac = player.ended ? 1 : d && isFinite(d) ? player.currentTime / d : 0;
   const total = npWords.reduce((n, w) => n + w.textContent.length + 1, 0); let acc = 0, next = null;
   npWords.forEach((w) => { acc += w.textContent.length + 1; const lit = acc / total <= frac + 0.04; w.classList.toggle("lit", lit); if (!lit && !next) next = w; });
@@ -3618,7 +3651,7 @@ function openMore() {
     const n = $(id), wrap = n && n.closest(".switch"); if (!n || !wrap || wrap.classList.contains("hidden") || wrap.closest(".hidden")) continue;
     add(label, n.checked ? "On" : "Off", () => { n.click(); openMore(); }, { cls: "sw" + (n.checked ? " on" : "") });
   }
-  if (!$("contents").classList.contains("hidden")) (doc.articles || []).forEach((a, i) => add((i + 1) + ". " + clean(a.title), "Article", () => { sheetClose("moreSheet"); readArticle(i); npOpen(); }));
+  if (!$("contents").classList.contains("hidden")) (doc.articles || []).forEach((a, i) => add((i + 1) + ". " + clean(a.title), doc.book ? "Chapter" : "Article", () => { sheetClose("moreSheet"); readArticle(i); npOpen(); }));
   sheetOpen("moreSheet");
 }
 $("moreBtn").onclick = openMore;
@@ -3645,5 +3678,6 @@ $("home").onclick = () => { npClose(); closeSrc(); sheetClose("disc"); sheetClos
 refreshState(true);
 </script>
 <script src="webui.js"></script>
+<script src="webbooks.js"></script>
 </body>
 </html>

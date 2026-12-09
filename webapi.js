@@ -58,18 +58,20 @@ async function pdfPages(file) {
   let pdf;
   try { pdf = await pdfjsLib.getDocument({ data: new Uint8Array(await file.arrayBuffer()), isEvalSupported: false }).promise; }
   catch (e) { throw new Error("This PDF could not be opened" + (/password/i.test(String(e && e.message)) ? " (it is password protected)." : ".")); }
-  const pages = [];
+  const pages = [], geo = [];
   for (let n = 1; n <= pdf.numPages; n++) {
-    const tc = await (await pdf.getPage(n)).getTextContent(), lines = [];
+    const pg = await pdf.getPage(n), vp = pg.getViewport({ scale: 1 });
+    const tc = await pg.getTextContent(), lines = [];
     for (const it of tc.items) {
       if (it.str === undefined || !it.transform) continue;
       const y = it.transform[5], h = it.height || Math.abs(it.transform[3]) || 10;
       let line = lines.find((l) => Math.abs(l.y - y) < Math.max(2, h * 0.35));
       if (!line) { line = { y, h, parts: [] }; lines.push(line); }
+      line.h = Math.max(line.h, h);
       line.parts.push({ x: it.transform[4], s: it.str, w: it.width || 0 });
     }
     lines.sort((a, b) => b.y - a.y);
-    const out = []; let prev = null;
+    const out = [], placed = []; let prev = null;
     for (const l of lines) {
       l.parts.sort((a, b) => a.x - b.x);
       let s = "", end = null;
@@ -77,10 +79,64 @@ async function pdfPages(file) {
       s = s.trim(); if (!s) continue;
       if (prev && prev.y - l.y > prev.h * 1.9) out.push("");
       out.push(s); prev = l;
+      // its place on the page, from the top, in points: books.py leaves out running heads and finds chapter headings
+      const x0 = l.parts[0].x, x1 = Math.max(...l.parts.map((p) => p.x + p.w));
+      placed.push({ t: s, x: Math.round(x0 - vp.viewBox[0]), y: Math.round(vp.viewBox[3] - l.y - l.h), w: Math.round(x1 - x0), h: +l.h.toFixed(1) });
     }
     pages.push(out.join("\n"));
+    geo.push({ w: Math.round(vp.width), h: Math.round(vp.height), lines: placed });
+    pg.cleanup();
   }
-  return pages;
+  // A scanned PDF has pictures of pages, not text: each chosen page is drawn here and read by Google Vision.
+  const blank = pages.filter((t) => t.replace(/\s/g, "").length < 15).length;
+  let scanned = null;
+  if (blank >= Math.max(1, pdf.numPages * 0.5)) scanned = await scanPages(pdf);
+  // the book's own contents (its outline), as page numbers
+  const outline = [];
+  try {
+    const walk = async (items, level) => {
+      for (const it of items || []) {
+        if (outline.length > 600) return;
+        let page = null;
+        try {
+          const dest = typeof it.dest === "string" ? await pdf.getDestination(it.dest) : it.dest;
+          if (dest && dest[0] != null) page = (typeof dest[0] === "number" ? dest[0] : await pdf.getPageIndex(dest[0])) + 1;
+        } catch (e) {}
+        if (page && (it.title || "").trim()) outline.push({ title: it.title.trim().replace(/\s+/g, " "), page, level });
+        if (level < 1) await walk(it.items, level + 1);
+      }
+    };
+    await walk(await pdf.getOutline(), 0);
+  } catch (e) {}
+  pdf.destroy();
+  if (scanned) return { scanned: true, geo: scanned.geo, outline: outline.filter((o) => o.page >= scanned.from && o.page <= scanned.to), from: scanned.from };
+  return { pages, geo, outline };
+}
+async function scanPages(pdf) {
+  const n = pdf.numPages;
+  const want = prompt("This PDF is scanned: its " + n + " page" + (n === 1 ? " is a picture" : "s are pictures") + ", not text. Google Vision reads each page "
+    + "(one of your free 1,000 a month each; about 3 seconds a page).\n\nWhich pages? For example 1-" + Math.min(n, 30) + ", or all.", n <= 30 ? "all" : "1-30");
+  if (want === null) throw new Error("Nothing was read. Open the PDF again to choose pages.");
+  let from = 1, to = n;
+  const m = /^\s*(\d+)\s*(?:-|to|–)\s*(\d+)\s*$/i.exec(want), one = /^\s*(\d+)\s*$/.exec(want);
+  if (m) { from = +m[1]; to = +m[2]; } else if (one) { from = to = +one[1]; } else if (!/^\s*all\s*$/i.test(want)) throw new Error("Write the pages as 1-30, or all.");
+  from = Math.max(1, Math.min(n, from)); to = Math.max(from, Math.min(n, to));
+  const geo = [];
+  for (let k = from; k <= to; k++) {
+    if (typeof heroBusy === "function") heroBusy("Reading scanned page " + (k - from + 1) + " of " + (to - from + 1) + "…");
+    const pg = await pdf.getPage(k), vp1 = pg.getViewport({ scale: 1 });
+    const scale = Math.min(4, 2400 / Math.max(vp1.width, vp1.height)), vp = pg.getViewport({ scale });
+    const canvas = document.createElement("canvas"); canvas.width = Math.round(vp.width); canvas.height = Math.round(vp.height);
+    const ctx = canvas.getContext("2d"); ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    await pg.render({ canvasContext: ctx, viewport: vp }).promise;
+    const blob = await new Promise((res) => canvas.toBlob(res, "image/jpeg", 0.9));
+    canvas.width = canvas.height = 0; pg.cleanup();
+    const reply = await ask("POST", "/api/scan-page", { "X-Width": String(Math.round(vp.width)), "X-Height": String(Math.round(vp.height)) }, await blob.arrayBuffer());
+    const j = await reply.json();
+    if (!reply.ok) throw new Error(j.error || "Google could not read page " + k + ".");
+    geo.push(j);
+  }
+  return { geo, from, to };
 }
 
 // ------------------------------------------------------------------ photos: very large ones, and iPhone's HEIC, are made into a JPEG first
@@ -113,8 +169,10 @@ async function route(url, init) {
   if (url === "/api/load" && body && /\.pdf$/i.test(body.name || "")) {
     if (body.size > 60000000) return json({ error: "The file is larger than 60 MB." }, 400);
     try {
-      const pages = await pdfPages(body);
-      url = "/api/load-pages"; body = JSON.stringify({ title: body.name.replace(/\.pdf$/i, ""), pages });
+      const got = await pdfPages(body);
+      url = "/api/load-pages";
+      body = JSON.stringify(got.scanned ? { title: body.name.replace(/\.pdf$/i, ""), scanned: true, from: got.from, geo: got.geo, outline: got.outline }
+        : { title: body.name.replace(/\.pdf$/i, ""), pages: got.pages, geo: got.geo, outline: got.outline });
     } catch (e) { return json({ error: e.message }, 400); }
   }
   if (url === "/api/load" && body instanceof Blob && PHOTO.test(body.name || "")) {

@@ -34,8 +34,8 @@ ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/%s:generateC
 SYSTEM = """You sort the text lines of one photographed newspaper or magazine page into articles. The photo is attached. The lines were recognised from it by another program. Each line has a number "i", its text "t", its position on the page "x" and "y" (0 to 1 from the top-left corner), its width "w" and its type size "s" relative to normal body text (1.0).
 
 Return one JSON object:
-  "header": line numbers of the page's running head worth hearing once (section name, date), in reading order
-  "skip": line numbers that must not be read aloud: masthead, page numbers, advertisements, pull quotes that repeat the article's text, photo captions and photo credits, labels on pictures, numbers inside charts and tables, logos
+  "header": line numbers of the page's running head: section name, date line, edition, page number (these are not read aloud)
+  "skip": line numbers that must not be read aloud: masthead or the newspaper's name, page numbers, advertisements, pull quotes that repeat the article's text, photo captions and photo credits, labels on pictures, numbers inside charts and tables, logos
   "articles": [{"headline": [line numbers of the headline, in order], "body": [line numbers of the article's text, in the order a person would read them]}]
   "amounts": every amount of money printed on the page, read from the photo yourself: [{"i": the line number it is on, "text": the amount exactly as printed, with its currency sign, e.g. "₹1,199" or "$6.39" or "Rs 450"}]
 
@@ -213,7 +213,9 @@ def _columns_of(lines, ids):
 
 def arrange(lines, numbers, layout):
     """The page in layout.split's shape, from Gemini's line numbers. `lines` are layout.cleaned lines."""
-    found = layout.from_numbers(lines, {"header": numbers["header"] + numbers["left"],
+    # The running head (newspaper name, date line, page number, section label) is not read aloud (9 Dec 2026, the
+    # user's request). Lines Gemini left unplaced are still read, so no words are lost.
+    found = layout.from_numbers(lines, {"header": numbers["left"],
                                         "articles": [{"headline": a["headline"], "body": a["body"]} for a in numbers["articles"]]})
     for art, a in zip(found["articles"], numbers["articles"]):
         art["columns"] = _columns_of(lines, a["body"])
@@ -264,7 +266,7 @@ READ_TIMEOUT = 240000                              # a whole page with high thin
 READ_SYSTEM = """You are the eyes of a reading tool for a listener in India with poor eyesight. The photo shows one printed newspaper or magazine page (sometimes two facing pages). Transcribe every article on it so that it can be read aloud.
 
 Return one JSON object:
-  "header": the page's running head worth hearing once (section name, date), as short strings; may be empty
+  "header": the page's running head and furniture, as short strings: the masthead or newspaper's name, the date line, edition, page number and section label at the top or foot of the page. These are NOT read aloud and must not appear in any article. May be empty
   "articles": [{"headline": the headline as printed, on one line, "paras": [the article's paragraphs in reading order]}]
 
 Copying rules (most important):
@@ -281,7 +283,7 @@ What to include:
 - A box or panel of several short items under one label (for example "NEW ON SHELVES", "IN BRIEF", a recipe's ingredients and method) is ONE article: the label is its headline, its items are its paragraphs, in order.
 - A table or "key numbers" box beside an article: put it as its own article, each row as one paragraph.
 
-What to leave out: the masthead, page numbers, advertisements, photo captions and photo credits, pull quotes (large-type quotations that repeat the article's own words), labels on pictures, colour bars and printer's marks."""
+What to leave out of the articles (put the first four in "header"): the masthead and newspaper's name, the date line, page numbers, section labels at the top or foot of the page, advertisements, photo captions and photo credits, pull quotes (large-type quotations that repeat the article's own words), labels on pictures, colour bars and printer's marks."""
 
 READ_SCHEMA = {"type": "OBJECT", "properties": {
     "header": {"type": "ARRAY", "items": {"type": "STRING"}},
@@ -498,5 +500,5 @@ def read_split(reading, lines):
              "columns": [], "front": 0} for a in reading["articles"]]
     cut = sum(1 for a in reading["articles"] for p in a["paras"] if p.endswith("(the rest is cut off in the photo)"))
     words_only = [d for d in doubts if not d[0].isdigit()]
-    return {"header": reading["header"], "articles": arts,
+    return {"header": [], "articles": arts,                     # the running head is not read aloud (9 Dec 2026)
             "checked": {"support": round(s, 3), "confirmed": confirmed, "held": held, "cut": cut, "doubts": words_only}}
