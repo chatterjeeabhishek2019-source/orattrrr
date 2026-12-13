@@ -7,6 +7,7 @@ the monthly character guard are the Mac's own code. Only what a browser cannot d
 """
 import array
 import base64
+import copy
 import datetime
 import hashlib
 import importlib
@@ -1089,10 +1090,10 @@ def _reply_text(text):
 
 def _gemini_text(parts, system, models=None):
     if len(parts) == 1 and "text" in parts[0]:       # asked for ahead, side by side with the others (see "translating fast")
-        got = _PREFETCH.pop(_ask_key(parts[0]["text"], system), None)
+        got = _PREFETCH.get(_ask_key(parts[0]["text"], system))
         if got is not None:
             return got
-        if TEST_VOICE and _is_tr_system(system):
+        if TEST_VOICE and (_is_tr_system(system) or _proof_system(system)):
             return _stand_in_text(parts[0]["text"], system)
     key = gemini_key()
     if not key:
@@ -1124,16 +1125,35 @@ def _gemini_text(parts, system, models=None):
 
 
 def _ask_text(prompt, system=None, model=None):
-    return _gemini_text([{"text": prompt}], system or brain.SYSTEM)
+    system = system or brain.SYSTEM
+    if _PLANNING[0] is not None:                   # working out a proofread's questions (see "proofreading fast")
+        return _plan_ask(_ask_key(prompt, system), [{"text": prompt}], system, arrange.MODELS)
+    return _gemini_text([{"text": prompt}], system)
+
+
+def _pic_key(prompt, system, data):
+    return hashlib.sha1(((system or "") + "\0" + prompt + "\0" + data).encode("utf-8")).hexdigest()
 
 
 def _ask_picture(prompt, image_path, system, model=None, timeout=None):
-    if TEST_VOICE:
-        return _stand_in_look(prompt, image_path)
     with open(image_path, "rb") as f:
         data = base64.b64encode(f.read()).decode("ascii")
     kind = "image/png" if image_path.lower().endswith(".png") else "image/jpeg"
-    return _gemini_text([{"inlineData": {"mimeType": kind, "data": data}}, {"text": prompt}], system, arrange.COPYING)
+    parts = [{"inlineData": {"mimeType": kind, "data": data}}, {"text": prompt}]
+    key = _pic_key(prompt, system, data)
+    if _PLANNING[0] is not None:
+        return _plan_ask(key, parts, system, arrange.COPYING)
+    got = _PREFETCH.get(key)                       # asked for ahead, side by side with the others
+    if got is not None:
+        return got
+    if TEST_VOICE:
+        try:
+            return _stand_in_look(prompt, image_path)
+        except brain.BrainError:
+            if not _proof_system(system):
+                raise
+            return _stand_in_text(prompt, system)
+    return _gemini_text(parts, system, arrange.COPYING)
 
 
 def _stand_in_look(prompt, image_path):
@@ -1268,6 +1288,8 @@ def deferred_requests():
     if not _DEFERRED or not getattr(_DEFERRED[0], "plan", None) or not (gemini_key() or TEST_VOICE):
         return "[]"
     plan, out = _DEFERRED[0].plan, []
+    if plan.get("kind") == "check":                # proofreading or the sense check after it
+        return _proof_requests(plan)
     try:
         units, todo = _tr_units(plan)
         mode, privacy = plan["mode"], plan["privacy"]
@@ -1324,9 +1346,20 @@ def supply(replies_json):
 def stand_in_answer(body_json):
     """Test mode only (worker.js): Gemini's answer to one request, made up here. Nothing is sent anywhere."""
     body = json.loads(body_json)
-    prompt = body["contents"][0]["parts"][0]["text"]
+    parts = body["contents"][0]["parts"]
+    prompt = parts[-1].get("text", "")
     system = ((body.get("systemInstruction") or {}).get("parts") or [{}])[0].get("text")
-    text = _stand_in_text(prompt, system, wait=False)
+    picture = next((p["inlineData"] for p in parts if "inlineData" in p), None)
+    if picture:
+        path = "/tmp/stand_in_look.jpg"
+        with open(path, "wb") as f:
+            f.write(base64.b64decode(picture["data"]))
+        try:
+            text = _stand_in_look(prompt, path)
+        except brain.BrainError:
+            text = _stand_in_text(prompt, system, wait=False)
+    else:
+        text = _stand_in_text(prompt, system, wait=False)
     return json.dumps({"candidates": [{"content": {"parts": [{"text": text}]}}]}, ensure_ascii=False)
 
 
@@ -1339,11 +1372,13 @@ def _stand_in_text(prompt, system, wait=True):
     about 3 seconds like a real one, so the speed of asking side by side can be seen. Nothing is sent anywhere."""
     if wait:
         server.time.sleep(3)
-    LOG.append({"stand_in_text": (system or "")[:40]})
+    LOG.append({"stand_in_text": (system or "")[:40], "one_by_one": wait})
     if system == brain.BRIEF_SYSTEM:
         return "A test brief: a short article."
     if system == brain.MYTH_SYSTEM:
         return "{}"
+    if _proof_system(system):
+        return _stand_in_proof(prompt, system)
     try:
         got = json.loads(prompt)["sentences"]
     except (ValueError, KeyError, TypeError):
@@ -1361,6 +1396,130 @@ def run_one_deferred():
         except Exception:                          # the job records its own failure
             pass
     _PREFETCH.clear()
+
+
+# ------------------------------------------------------------------ proofreading fast (13 Dec 2026)
+# The user found proofreading a photographed page took ages: every Gemini question (each column read again, the edit
+# and gap passes for each article, each closer look, then the sense check's read-through, looks and decisions) waited
+# for the one before, and the engine could answer nothing else meanwhile. Now, before a proofreading or sense-check
+# job runs, its own steps are run here with the answers got so far ("planning"): each question still without an
+# answer is noted and given a stand-in answer that changes nothing, so the steps go on and the other questions of the
+# same kind are found too. worker.js asks those side by side, four at a time, while the engine stays free; the steps
+# are run again with the answers, which brings out the next round (the edit pass needs the columns, the decision needs
+# the looks), until nothing is missing. Then the job itself runs, as on the Mac, and finds every answer waiting.
+# Only questions whose wording is complete are asked: one built from a stand-in answer is not (see _plan_ask).
+_PLANNING = [None]                                 # during a planning run: what it has found
+_MARK = "⁣⁣"                             # in a stand-in answer, so a question built from it is not asked
+
+
+def _proof_system(system):
+    import sense
+    r = server.review
+    return system in (r.LOOK_SYSTEM, r.EDIT_SYSTEM, r.FILL_SYSTEM, r.CHOOSE_SYSTEM,
+                      sense.READ_SYSTEM, sense.LOOK_SYSTEM, sense.DECIDE_SYSTEM)
+
+
+def _stand_in(system):
+    """An answer that changes nothing, given while planning to a question not yet answered."""
+    import sense
+    r = server.review
+    return {r.EDIT_SYSTEM: '{"fixes": [], "doubts": []}', r.FILL_SYSTEM: '{"fills": []}',
+            sense.READ_SYSTEM: '{"problems": []}', sense.LOOK_SYSTEM: '{"printed": "%s"}' % _MARK,
+            sense.DECIDE_SYSTEM: '{"items": []}'}.get(system, _MARK)
+
+
+def _plan_ask(key, parts, system, models):
+    """While planning: the answer if it is here, else a stand-in, noting the question if it can be asked now.
+    It can be asked now when its wording holds no stand-in answer, it was not asked in an earlier round (one that
+    failed is left for the job to ask in the usual way), and either no stand-in has been given yet in this run or it
+    is the same kind of question as the first one noted (so the edit pass of one article and the gap pass that needs
+    its answer are never asked together, while every article's edit pass is)."""
+    if key in _PREFETCH:
+        return _PREFETCH[key]
+    p = _PLANNING[0]
+    words = " ".join(x.get("text", "") for x in parts)
+    if (_MARK not in words and key not in p["asked"] and key not in p["keys"]
+            and (not p["held"] or system == p["first"])):
+        p["keys"].add(key)
+        p["out"].append({"key": key, "body": _text_body(parts, system),
+                         "models": arrange.model_order(models, _spent, server.time.time())})
+        if p["first"] is None:
+            p["first"] = system
+    p["held"] = True
+    return _stand_in(system)
+
+
+def _proof_requests(plan):
+    """deferred_requests() for a proofreading or sense-check job."""
+    if plan.get("stage") == 9:
+        return "[]"
+    _PLANNING[0] = {"out": [], "first": None, "held": False, "asked": plan.setdefault("asked", set()), "keys": set()}
+    try:
+        plan["steps"]()
+    except Exception:                              # nothing is lost: the job asks the usual way
+        pass
+    finally:
+        out = _PLANNING[0]["out"]
+        _PLANNING[0] = None
+    plan["asked"].update(r["key"] for r in out)
+    plan["rounds"] = plan.get("rounds", 0) + 1
+    if not out:
+        plan["stage"] = 9
+        return "[]"
+    if plan["what"] == "proofread":
+        _emit("proofread", "Asking Gemini %d question%s about the photo, four at a time…" % (len(out), "" if len(out) == 1 else "s"))
+    else:
+        _emit("proofread", "Reading it through for sense: %d question%s to Gemini, four at a time…" % (len(out), "" if len(out) == 1 else "s"))
+    return json.dumps(out, ensure_ascii=False)
+
+
+_mac_start_proofread = server.start_proofread
+
+
+def _start_proofread(doc, path, figures=False):
+    job = _mac_start_proofread(doc, path, figures)
+
+    def steps():                                   # the job's own steps (server.start_proofread), its answers unused
+        if doc.get("planned") and doc.get("closeups"):
+            _mac_proofread_planned(copy.deepcopy(doc), server.photo_path)
+            return
+        if _no_columns(doc):
+            return
+        result = _mac_proofread(copy.deepcopy(doc), path)
+        if figures and result.get("figures"):
+            server.regions.read_figures(result, path)
+    if _DEFERRED:
+        _DEFERRED[-1].plan = {"kind": "check", "what": "proofread", "steps": steps}
+    return job
+
+
+server.start_proofread = _start_proofread
+_mac_start_sense = server.start_sense
+
+
+def _start_sense(doc, photos):
+    import sense
+    job = _mac_start_sense(doc, photos)
+    if _DEFERRED:
+        _DEFERRED[-1].plan = {"kind": "check", "what": "sense", "steps": lambda: sense.check(copy.deepcopy(doc), photos)}
+    return job
+
+
+server.start_sense = _start_sense
+
+
+def _stand_in_proof(prompt, system):
+    """Test mode only: made-up answers for proofreading and the sense check. The read-through finds one passage in the
+    first paragraph, so a look at the photo and a decision follow, as on a real page. Nothing is sent anywhere."""
+    import sense
+    r = server.review
+    if system == sense.READ_SYSTEM:
+        m = re.search(r"\[P1\] (\S+(?: \S+){7})", prompt)
+        if m:
+            return json.dumps({"problems": [{"para": 1, "find": m.group(1), "why": "test", "repair": ""}]})
+        return '{"problems": []}'
+    return {r.LOOK_SYSTEM: "NOTHING", r.EDIT_SYSTEM: '{"fixes": [], "doubts": []}', r.FILL_SYSTEM: '{"fills": []}',
+            r.CHOOSE_SYSTEM: "[?]", sense.LOOK_SYSTEM: '{"printed": ""}', sense.DECIDE_SYSTEM: '{"items": []}'}.get(system, "")
 
 
 _mac_translate_document = server.translate_document
@@ -1382,7 +1541,40 @@ server.translate_document = _translate_document
 _mac_proofread = server.review.proofread
 
 
+_UNREAD = re.compile(r"\((?:word|amount|number) unclear\)|\u20b9\?|\(the rest is cut off in the photo\)")
+
+
+def _no_columns(doc):
+    """A page Gemini read itself (8 Dec 2026): it has no columns of Google's lines to cut out and read again."""
+    return not any(len(col) >= 2 for a in doc.get("articles") or [] for col in a.get("columns") or [])
+
+
+def _already_two_readers(doc):
+    """Proofreading a page Gemini read itself. Gemini read it from close-ups and Google's own reading checked every
+    word and every figure, so it has had its two readings: there is no column to read a third time, and the Mac's
+    column pass would only say, wrongly, that each column was read again. Each article counts as double-checked
+    unless a place in it could not be read or it holds a word Google did not see; the read-through for sense
+    (sense.py) follows, as after any proofread."""
+    new = copy.deepcopy(doc)
+    unseen = [w for x in new.get("notes", []) if x.startswith("Gemini (") and "Google did not see" in x
+              for w in re.findall(r"\u201c([^\u201d]+)\u201d \(", x)]
+    for n, a in enumerate(new.get("articles") or []):
+        body = " ".join(" ".join(p["sentences"]) for p in new["paras"] if p.get("article") == n and not p.get("headline"))
+        k = len(_UNREAD.findall(body))
+        u = sum(1 for w in unseen if re.search(r"(?<!\w)" + re.escape(w) + r"(?!\w)", body))
+        a["why"] = (["%d place%s that could not be read" % (k, "" if k == 1 else "s")] if k else []) + (
+            ["%d word%s Google's reading did not see" % (u, "" if u == 1 else "s")] if u else [])
+        a["verified"] = not a["why"]
+    new["notes"] = [x for x in new.get("notes", []) if not x.startswith("Proofread")] + [
+        "Proofread: Gemini read this page from close-ups, and Google's reading checked every word and figure."]
+    new["proofread"] = True
+    return new
+
+
 def _proofread(doc, photo_path, progress=lambda message: None):
+    if _no_columns(doc):
+        return _already_two_readers(doc)
+
     def told(message):
         progress(message)
         _emit("proofread", message)

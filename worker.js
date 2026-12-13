@@ -61,7 +61,7 @@ function answer(msg) {
 }
 
 // ------------------------------------------------------------------ jobs, and asking Gemini side by side (13 Dec 2026)
-// The engine works out the requests a translation job will make (core.deferred_requests); they are sent here, at most
+// The engine works out the requests a translation, proofreading or sense-check job will make (core.deferred_requests); they are sent here, at most
 // four at a time, while the worker stays free to answer the page (a voice clip can be made meanwhile). The job then runs
 // and finds every answer already there. A model that is busy or out of its free allowance passes to the next.
 const GEMINI = "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent";
@@ -98,7 +98,9 @@ async function runJobs() {
   draining = true;
   try {
     while (core.has_deferred()) {
-      for (let round = 0; round < 3; round++) {
+      // a translation needs 2 rounds; proofreading up to 4 (columns, edit pass, gap pass, closer looks) and the sense
+      // check 3 (read-through, looks, decisions): each round is asked side by side
+      for (let round = 0; round < 6; round++) {
         let list = [];
         try { list = JSON.parse(core.deferred_requests()); } catch (e) {}
         if (!list.length) break;

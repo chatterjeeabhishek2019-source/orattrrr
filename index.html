@@ -1334,6 +1334,7 @@ $("gMale").onclick = () => setGender("male");
 // ---------------------------------------------------------------- setup + settings
 async function refreshState(first) {
   const s = await (await fetch("/api/state")).json();
+  window.webGem = !!(s.hasGemini || s.testMode);          // a Gemini key is saved: photos are proofread as they open
   $("usage").textContent = "This browser stops at " + s.guard.toLocaleString("en-IN") + " characters and " + s.photoLimit + " photos a month (" + s.photosThisMonth + " photos so far). It cannot see what your key does elsewhere.";
   const left = Math.max(0, s.guard - s.used);
   $("quota").innerHTML = "Google voice: <b>" + left.toLocaleString("en-IN") + "</b> characters left this month (" +
@@ -2134,6 +2135,7 @@ document.querySelectorAll("input[name=privacy]").forEach((radio) => {
     if (privacy === "cloud") say("Ready. The words you open go to Google to be spoken.");
     else say({ private: "Private: nothing will leave this Mac.", masked: "Masked: names, numbers, codes, dates, e-mail addresses and links stay on this Mac. Addresses are spelled out.", cloud: "Cloud: the full text will go to the Google voice." }[privacy] + " Pick what to read.");
     // A photographed page is proofread as soon as Cloud is chosen, unless that has been switched off.
+    if (privacy === "cloud" && doc.photo && !doc.proofread && !doc.proofTried && !doc.fixed && $("proofreadAuto").checked && window.webGem) runProofread();
     showLanguage();                                    // after the proofread has started, so that it is waited for
     if (dropped) say(dropped + " needs Cloud mode, so the text is shown as printed.", true);
   };
@@ -2605,8 +2607,8 @@ async function runProofread() {
   proofreading = true; doc.proofTried = true;
   stop(); $("proofread").disabled = true; $("proofreadNow").disabled = true; $("proofOffer").classList.add("hidden");
   const before = privacy;
-  proofBanner("Proofreading this page from the photo with Gemini. This takes a few minutes, and nothing can be read aloud until it ends.");
-  say("Proofreading: each column is cut out of your photo and read again by Gemini, then the article is read through for names and sense. Parts of the photo and the article text go to Google. Names and amounts are never guessed.");
+  proofBanner("Proofreading this page from the photo with Gemini, several questions at a time. It takes about a minute; best to wait before pressing play.");
+  say("Proofreading: Gemini checks the page against your photo, then reads each article through for names and sense. Parts of the photo and the article text go to Google. Names and amounts are never guessed.");
   const failures = [];
   let photos = [], senseFailed = "";
   try {
