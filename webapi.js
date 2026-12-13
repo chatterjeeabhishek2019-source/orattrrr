@@ -65,16 +65,13 @@ async function pdfPages(file) {
     let { out, placed, cols } = readingOrder(tc.items, vp);
     if (cols >= 2) {                                  // a page of columns: its photo captions are left out (13 Dec 2026 b)
       const pics = await pictureBoxes(pg, vp).catch(() => []);
-      if (pics.length) ({ out, placed, cols } = readingOrder(tc.items, vp, pics));
+      const look = await pageLook(pg, vp).catch(() => null);   // and its boxes found by their colours (13 Dec 2026 d)
+      if (pics.length || look) ({ out, placed, cols } = readingOrder(tc.items, vp, pics, look));
     }
     pages.push(out.join("\n"));
     geo.push({ w: Math.round(vp.width), h: Math.round(vp.height), lines: placed, cols });
     pg.cleanup();
   }
-  // A scanned PDF has pictures of pages, not text: each chosen page is drawn here and read by Google Vision.
-  const blank = pages.filter((t) => t.replace(/\s/g, "").length < 15).length;
-  let scanned = null;
-  if (blank >= Math.max(1, pdf.numPages * 0.5)) scanned = await scanPages(pdf);
   // the book's own contents (its outline), as page numbers
   const outline = [];
   try {
@@ -92,7 +89,32 @@ async function pdfPages(file) {
     };
     await walk(await pdf.getOutline(), 0);
   } catch (e) {}
+  // A scanned PDF has pictures of pages, not text: each chosen page is drawn here and read by Google Vision. When the
+  // book has its own contents, its chapters are offered first and only their pages are read (13 Dec 2026 c).
+  const blank = pages.filter((t) => t.replace(/\s/g, "").length < 15).length;
+  let scanned = null, scanBook = null, wanted = null;
+  if (blank >= Math.max(1, pdf.numPages * 0.5)) {
+    const top = outline.filter((o) => o.level === 0).sort((a, b) => a.page - b.page)
+      .filter((o, k, all) => !k || o.page !== all[k - 1].page);
+    if (top.length >= 2 && window.webPickChapters) {
+      const chaps = (top[0].page > 1 ? [{ title: "Opening pages", page: 1 }] : []).concat(top.map((o) => ({ title: o.title, page: o.page })));
+      chaps.forEach((c, k) => { c.to = k + 1 < chaps.length ? chaps[k + 1].page - 1 : pdf.numPages; });
+      const chosen = file.chosenChapters || await window.webPickChapters(chaps.map((c) => ({ title: c.title,
+        note: c.to > c.page ? "pages " + c.page + "–" + c.to : "page " + c.page })), {
+        intro: "The pages of this book are pictures. Google reads only the pages of the chapters you choose (each page is one of your free 1,000 a month). The rest stay unread on this phone until you add them.",
+        ticked: new Set(), what: "scanned" });
+      if (!chosen) throw new Error("Nothing was read. Open the PDF again to choose its chapters.");
+      wanted = [];
+      chosen.slice().sort((a, b) => a - b).forEach((k) => { for (let n = chaps[k].page; n <= chaps[k].to; n++) wanted.push(n); });
+      scanBook = { name: file.name, size: file.size, pages: pdf.numPages, chapters: chaps.map((c) => ({ title: c.title, page: c.page, to: c.to })), chosen: chosen.slice().sort((a, b) => a - b) };
+    }
+    scanned = await scanPages(pdf, wanted, file.name + "|" + file.size + "|" + pdf.numPages);
+  }
   pdf.destroy();
+  if (scanned && scanBook) {
+    return { scanned: true, geo: scanned.geo, from: scanned.from, scanBook,
+      outline: scanBook.chapters.filter((c, k) => scanBook.chosen.includes(k) && !(k === 0 && c.title === "Opening pages")).map((c) => ({ title: c.title, page: c.page, level: 0 })) };
+  }
   if (scanned) return { scanned: true, geo: scanned.geo, outline: outline.filter((o) => o.page >= scanned.from && o.page <= scanned.to), from: scanned.from };
   return { pages, geo, outline };
 }
@@ -102,7 +124,7 @@ async function pdfPages(file) {
 // (columns side by side, and bands one above another, such as a headline across several columns), and each column is
 // read from top to bottom before the next. Lines printed in the top or foot margin (running heads, page numbers) come
 // first and last, as books.py expects.
-function readingOrder(items, vp, pics) {
+function readingOrder(items, vp, pics, look) {
   const W = vp.width, H = vp.height, segs = [];
   for (const it of items) {
     if (!it.str || !it.str.trim() || !it.transform) continue;
@@ -110,7 +132,7 @@ function readingOrder(items, vp, pics) {
     if (Math.abs(b) > Math.abs(a) * 0.5) continue;                  // turned text in a margin
     const h = it.height || Math.abs(it.transform[3]) || 10;
     const x0 = it.transform[4] - vp.viewBox[0], y0 = vp.viewBox[3] - it.transform[5] - h;
-    segs.push({ x0, x1: x0 + (it.width || 0), y0, y1: y0 + h, h, font: it.fontName || "", parts: [{ x: x0, w: it.width || 0, s: it.str }] });
+    segs.push({ x0, x1: x0 + (it.width || 0), y0, y1: y0 + h, h, font: it.fontName || "", parts: [{ x: x0, w: it.width || 0, s: it.str, f: it.fontName || "" }] });
   }
   // the words of one line of one column become one piece; a gutter keeps two columns apart
   segs.sort((p, q) => p.y0 - q.y0 || p.x0 - q.x0);
@@ -133,9 +155,10 @@ function readingOrder(items, vp, pics) {
   if (pics && pics.length) { const kept = dropCaptions(pieces, pics); pieces.length = 0; pieces.push(...kept); }
   const margin = (p) => (p.y1 < H * 0.07 || p.y0 > H * 0.93) && p.x1 - p.x0 < W * 0.5;
   const top = pieces.filter((p) => margin(p) && p.y1 < H * 0.07), foot = pieces.filter((p) => margin(p) && p.y0 > H * 0.93);
-  const leaves = [];
-  const cut = (list, depth) => {
-    if (list.length < 2 || depth > 60) { if (list.length) leaves.push(list); return; }
+  let leaves = [];
+  const cut = (list, depth, into) => {
+    into = into || leaves;
+    if (list.length < 2 || depth > 60) { if (list.length) into.push(list); return; }
     const hs = list.map((p) => p.h).sort((x, y) => x - y), med = hs[hs.length >> 1];
     const split = (lo, hi, gap, widestOnly) => {
       const sorted = list.slice().sort((p, q) => lo(p) - lo(q)), groups = [];
@@ -155,11 +178,37 @@ function readingOrder(items, vp, pics) {
     let groups = split((p) => p.y0, (p) => p.y1, med * 1.0);
     if (groups.length < 2) groups = split((p) => p.x0, (p) => p.x1, med * 0.7);
     if (groups.length < 2) groups = split((p) => p.y0, (p) => p.y1, med * 0.35, true);
-    if (groups.length < 2) { leaves.push(list); return; }
-    groups.forEach((g) => cut(g, depth + 1));
+    if (groups.length < 2) { into.push(list); return; }
+    groups.forEach((g) => cut(g, depth + 1, into));
   };
   if (top.length) leaves.push(top);
-  cut(pieces.filter((p) => !margin(p)), 0);
+  // A box (a run of lines on one tint: a data box, highlights, a side piece) is cut as one piece, so it stays where it
+  // stands in its article's column, and its own lines are put in order inside it (13 Dec 2026 d).
+  const body = pieces.filter((p) => !margin(p));
+  const panels = look ? findPanels(body, look, W, H) : [];
+  let atoms = body;
+  if (panels.length) {
+    const inPanel = new Set(panels.flatMap((P) => P.members));
+    atoms = body.filter((p) => !inPanel.has(p)).concat(panels.map((P) => ({ x0: P.x0, x1: P.x1, y0: P.y0, y1: P.y1, h: P.h, panel: P, parts: [] })));
+  }
+  cut(atoms, 0);
+  if (panels.length) {                              // each box, where it fell, becomes its own run of columns
+    const out2 = [];
+    for (const leaf of leaves) {
+      const boxes = leaf.filter((p) => p.panel);
+      if (!boxes.length) { out2.push(leaf); continue; }
+      let run = [];
+      leaf.slice().sort((p, q) => p.y0 - q.y0 || p.x0 - q.x0).forEach((p) => {
+        if (!p.panel) { run.push(p); return; }
+        if (run.length) { out2.push(run); run = []; }
+        const inner = [];
+        cut(p.panel.members, 0, inner);
+        inner.forEach((l) => { l.box = p.panel.id; out2.push(l); });
+      });
+      if (run.length) out2.push(run);
+    }
+    leaves = out2;
+  }
   if (foot.length) leaves.push(foot);
   // how many columns stand side by side somewhere on the page (books.py: a page of several articles)
   let cols = 1;
@@ -173,8 +222,8 @@ function readingOrder(items, vp, pics) {
     const lines = [];
     for (const p of leaf) {
       const l = lines.find((x) => Math.abs(x.y0 - p.y0) < Math.max(2, Math.min(x.h, p.h) * 0.35) && p.x0 - x.x1 < Math.max(x.h, p.h) * 2);
-      if (l) { l.parts.push(...p.parts); l.x0 = Math.min(l.x0, p.x0); l.x1 = Math.max(l.x1, p.x1); l.h = Math.max(l.h, p.h); }
-      else lines.push({ y0: p.y0, h: p.h, x0: p.x0, x1: p.x1, parts: p.parts.slice() });
+      if (l) { l.parts.push(...p.parts); l.x0 = Math.min(l.x0, p.x0); l.x1 = Math.max(l.x1, p.x1); l.h = Math.max(l.h, p.h); if (!l.ink && p.ink) l.ink = p.ink; }
+      else lines.push({ y0: p.y0, h: p.h, x0: p.x0, x1: p.x1, parts: p.parts.slice(), ink: p.ink, tint: p.tint });
     }
     let prev = null;
     if (out.length && out[out.length - 1] !== "") out.push("");
@@ -187,10 +236,109 @@ function readingOrder(items, vp, pics) {
       out.push(s); prev = l;
       // its place on the page, from the top, in points, and its column (r): books.py leaves out running heads,
       // finds chapter headings and, on a page of several articles, the headlines
-      placed.push({ t: s, x: Math.round(l.x0), y: Math.round(l.y0), w: Math.round(l.x1 - l.x0), h: +l.h.toFixed(1), r });
+      const line = { t: s, x: Math.round(l.x0), y: Math.round(l.y0), w: Math.round(l.x1 - l.x0), h: +l.h.toFixed(1), r };
+      const fonts = {};                               // its typeface (the one most of its letters are in) and colour
+      l.parts.forEach((q) => { fonts[q.f || ""] = (fonts[q.f || ""] || 0) + q.s.length; });
+      line.f = Object.keys(fonts).sort((a, b) => fonts[b] - fonts[a])[0] || "";
+      if (l.ink) line.k = l.ink;
+      if (l.tint) line.g = l.tint;
+      if (leaf.box) line.b = leaf.box;
+      placed.push(line);
     }
   });
   return { out, placed, cols };
+}
+// ------------------------------------------------------------------ boxes by their colours (13 Dec 2026 d)
+// A newspaper sets its asides apart: a data box or highlights on a tint, a side piece in another typeface or colour.
+// The page is drawn once, small, and each piece of text is looked at: the colour behind it and the colour of its ink.
+async function pageLook(pg, vp) {
+  const scale = Math.min(1.5, 1700 / Math.max(vp.width, vp.height)), v = pg.getViewport({ scale });
+  const canvas = document.createElement("canvas"); canvas.width = Math.round(v.width); canvas.height = Math.round(v.height);
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  await pg.render({ canvasContext: ctx, viewport: v }).promise;
+  const img = ctx.getImageData(0, 0, canvas.width, canvas.height), px = img.data, CW = img.width, CH = img.height;
+  canvas.width = canvas.height = 0;
+  return (x0, y0, x1, y1) => {                        // in the page's points -> { bg: [r,g,b], ink: [r,g,b] or null }
+    const a = Math.max(0, Math.floor(x0 * scale)), b = Math.max(0, Math.floor(y0 * scale));
+    const c = Math.min(CW - 1, Math.ceil(x1 * scale)), d = Math.min(CH - 1, Math.ceil(y1 * scale));
+    if (c <= a || d <= b) return null;
+    const step = Math.max(1, Math.floor(Math.sqrt(((c - a) * (d - b)) / 900))), bins = new Map(), all = [];
+    for (let y = b; y <= d; y += step) for (let x = a; x <= c; x += step) {
+      const i = (y * CW + x) * 4, r = px[i], g = px[i + 1], bl = px[i + 2];
+      all.push([r, g, bl]);
+      const k = (r >> 4) << 8 | (g >> 4) << 4 | (bl >> 4);
+      bins.set(k, (bins.get(k) || 0) + 1);
+    }
+    let best = 0, key = 0;
+    bins.forEach((n, k) => { if (n > best) { best = n; key = k; } });
+    const bg = [((key >> 8) & 15) * 16 + 8, ((key >> 4) & 15) * 16 + 8, (key & 15) * 16 + 8];
+    const far = all.map((p) => [Math.abs(p[0] - bg[0]) + Math.abs(p[1] - bg[1]) + Math.abs(p[2] - bg[2]), p]).filter((q) => q[0] > 90)
+      .sort((p, q) => q[0] - p[0]);
+    const top = far.slice(0, Math.max(1, Math.ceil(far.length * 0.4)));
+    const ink = far.length ? [0, 1, 2].map((j) => Math.round(top.reduce((n, q) => n + q[1][j], 0) / top.length)) : null;
+    return { bg, ink };
+  };
+}
+const hex = (c) => "#" + c.map((v) => Math.max(0, Math.min(255, v)).toString(16).padStart(2, "0")).join("");
+const plain = (c) => { const hi = Math.max(...c), lo = Math.min(...c); return hi - lo < 22 && hi > 228; };   // white or near it
+// an ink colour in a few words of its kind: black or grey ink is all one; a coloured ink is its hue
+function inkClass(c) {
+  if (!c) return "";
+  const hi = Math.max(...c), lo = Math.min(...c);
+  if (hi - lo < 40) return hi > 200 ? "#fff" : "#000";
+  const [r, g, b] = c; let h;
+  if (hi === r) h = ((g - b) / (hi - lo)) % 6; else if (hi === g) h = (b - r) / (hi - lo) + 2; else h = (r - g) / (hi - lo) + 4;
+  return "h" + (Math.round(((h * 60 + 360) % 360) / 30) % 12);
+}
+// Lines on the same tint, touching one another, make one box. A tint behind most of the page is the paper's colour.
+function findPanels(list, look, W, H) {
+  const seen = [];
+  list.forEach((p) => {
+    const got = look(p.x0, p.y0 - p.h * 0.1, p.x1, p.y1 + p.h * 0.1);
+    if (!got) return;
+    p.ink = inkClass(got.ink);
+    seen.push([p, got.bg]);
+  });
+  const count = new Map();                          // the paper's own colour: what most of the text stands on
+  seen.forEach(([p, c]) => { const k = hex(c); count.set(k, (count.get(k) || 0) + p.parts.reduce((n, q) => n + q.s.length, 0)); });
+  const paperHex = [...count.entries()].sort((a, b) => b[1] - a[1])[0];
+  const paper = paperHex ? [1, 3, 5].map((i) => parseInt(paperHex[0].substr(i, 2), 16)) : [255, 255, 255];
+  const apart = (c, d) => Math.abs(c[0] - d[0]) + Math.abs(c[1] - d[1]) + Math.abs(c[2] - d[2]);
+  seen.forEach(([p, c]) => { if (apart(c, paper) > 30 && !(plain(c) && plain(paper))) p.tint = hex(c); });
+  const tinted = list.filter((p) => p.tint);
+  if (tinted.length < 2 || tinted.length > list.length * 0.6) return [];
+  const near = (a, b) => {
+    const ca = a.tint, cb = b.tint, d = [1, 3, 5].reduce((n, i) => n + Math.abs(parseInt(ca.substr(i, 2), 16) - parseInt(cb.substr(i, 2), 16)), 0);
+    if (d > 40) return false;
+    const h = Math.max(a.h, b.h);
+    const across = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0), down = Math.max(a.y0, b.y0) - Math.min(a.y1, b.y1);
+    return (across > -h * 1.5 && down < h * 2.2);
+  };
+  const group = tinted.map((_, i) => i), root = (i) => (group[i] === i ? i : (group[i] = root(group[i])));
+  for (let i = 0; i < tinted.length; i++) for (let j = i + 1; j < tinted.length; j++) if (near(tinted[i], tinted[j])) group[root(i)] = root(j);
+  const sets = new Map();
+  tinted.forEach((p, i) => { const r = root(i); if (!sets.has(r)) sets.set(r, []); sets.get(r).push(p); });
+  const out = [];
+  sets.forEach((members) => {
+    const words = members.reduce((n, p) => n + p.parts.reduce((m, q) => m + q.s.split(/\s+/).filter(Boolean).length, 0), 0);
+    if (members.length < 2 || words < 10) return;
+    const x0 = Math.min(...members.map((p) => p.x0)), x1 = Math.max(...members.map((p) => p.x1));
+    const y0 = Math.min(...members.map((p) => p.y0)), y1 = Math.max(...members.map((p) => p.y1));
+    if ((x1 - x0) * (y1 - y0) > W * H * 0.45) return;
+    const hs = members.map((p) => p.h).sort((a, b) => a - b);
+    out.push({ id: out.length + 1, members, x0, x1, y0, y1, h: hs[hs.length >> 1] });
+  });
+  // a piece of text inside a box that is not on its tint (white type on a coloured head) belongs to the box too
+  list.forEach((p) => {
+    if (p.tint) return;
+    const P = out.find((b) => p.x0 >= b.x0 - 2 && p.x1 <= b.x1 + 2 && p.y0 >= b.y0 - p.h && p.y1 <= b.y1 + p.h);
+    if (P && !P.members.includes(p)) P.members.push(p);
+  });
+  out.forEach((P) => {                              // no piece is in two boxes
+    P.members = P.members.filter((p) => out.find((b) => b.members.includes(p)) === P);
+  });
+  return out;
 }
 // ------------------------------------------------------------------ photos and their captions (13 Dec 2026 b)
 // Where each picture sits on the page, from the page's drawing instructions (no picture is decoded or looked at).
@@ -251,8 +399,9 @@ function dropCaptions(pieces, pics) {
   }
   return pieces.filter((p) => !drop.has(p));
 }
-async function scanPages(pdf) {
+async function scanPages(pdf, list, id) {
   const n = pdf.numPages;
+  if (list && list.length) return scanList(pdf, list, id);
   const want = prompt("This PDF is scanned: its " + n + " page" + (n === 1 ? " is a picture" : "s are pictures") + ", not text. Google Vision reads each page "
     + "(one of your free 1,000 a month each; about 3 seconds a page).\n\nWhich pages? For example 1-" + Math.min(n, 30) + ", or all.", n <= 30 ? "all" : "1-30");
   if (want === null) throw new Error("Nothing was read. Open the PDF again to choose pages.");
@@ -260,9 +409,37 @@ async function scanPages(pdf) {
   const m = /^\s*(\d+)\s*(?:-|to|–)\s*(\d+)\s*$/i.exec(want), one = /^\s*(\d+)\s*$/.exec(want);
   if (m) { from = +m[1]; to = +m[2]; } else if (one) { from = to = +one[1]; } else if (!/^\s*all\s*$/i.test(want)) throw new Error("Write the pages as 1-30, or all.");
   from = Math.max(1, Math.min(n, from)); to = Math.max(from, Math.min(n, to));
-  const geo = [];
-  for (let k = from; k <= to; k++) {
-    if (typeof heroBusy === "function") heroBusy("Reading scanned page " + (k - from + 1) + " of " + (to - from + 1) + "…");
+  const range = [];
+  for (let k = from; k <= to; k++) range.push(k);
+  return scanList(pdf, range, id);
+}
+// Pages Google has read are kept on this phone (13 Dec 2026 c), so opening the book again, or more of its chapters,
+// never reads, or counts, the same page twice. The 3,000 read most recently are kept.
+let scanDbp = null;
+function scanDb() {
+  if (!scanDbp) scanDbp = new Promise((res, rej) => {
+    const r = indexedDB.open("orattrrr-scans", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("pages");
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+  return scanDbp;
+}
+async function scanStore(mode, fn) {
+  const d = await scanDb();
+  return new Promise((res, rej) => { const tx = d.transaction("pages", mode), q = fn(tx.objectStore("pages")); tx.oncomplete = () => res(q && q.result); tx.onerror = () => rej(tx.error); });
+}
+async function scanList(pdf, list, id) {
+  const geo = [], kept = {};
+  for (const k of list) {
+    const got = id ? await scanStore("readonly", (st) => st.get(id + "|" + k)).catch(() => null) : null;
+    if (got && got.geo) kept[k] = got.geo;
+  }
+  const todo = list.filter((k) => !kept[k]).length;
+  let fresh = 0;
+  for (const k of list) {
+    if (kept[k]) { geo.push(Object.assign({}, kept[k], { n: k })); continue; }
+    fresh++;
+    if (typeof heroBusy === "function") heroBusy("Reading scanned page " + fresh + " of " + todo + (todo < list.length ? " (the others were read before)" : "") + "…");
     const pg = await pdf.getPage(k), vp1 = pg.getViewport({ scale: 1 });
     const scale = Math.min(4, 2400 / Math.max(vp1.width, vp1.height)), vp = pg.getViewport({ scale });
     const canvas = document.createElement("canvas"); canvas.width = Math.round(vp.width); canvas.height = Math.round(vp.height);
@@ -273,9 +450,15 @@ async function scanPages(pdf) {
     const reply = await ask("POST", "/api/scan-page", { "X-Width": String(Math.round(vp.width)), "X-Height": String(Math.round(vp.height)) }, await blob.arrayBuffer());
     const j = await reply.json();
     if (!reply.ok) throw new Error(j.error || "Google could not read page " + k + ".");
+    j.n = k;                                          // its page number in the book
     geo.push(j);
+    if (id) scanStore("readwrite", (st) => st.put({ geo: j, when: Date.now() }, id + "|" + k)).catch(() => {});
   }
-  return { geo, from, to };
+  if (id && fresh) scanStore("readwrite", (st) => st.count()).then((c) => {
+    if (c <= 3000) return;
+    return scanStore("readwrite", (st) => { const q = st.openCursor(); let drop = c - 2800; q.onsuccess = () => { const cur = q.result; if (cur && drop-- > 0) { cur.delete(); cur.continue(); } }; });
+  }).catch(() => {});
+  return { geo, from: list[0], to: list[list.length - 1] };
 }
 
 // ------------------------------------------------------------------ photos: very large ones, and iPhone's HEIC, are made into a JPEG first
@@ -310,7 +493,7 @@ async function route(url, init) {
     try {
       const got = await pdfPages(body);
       url = "/api/load-pages";
-      body = JSON.stringify(got.scanned ? { title: body.name.replace(/\.pdf$/i, ""), scanned: true, from: got.from, geo: got.geo, outline: got.outline }
+      body = JSON.stringify(got.scanned ? { title: body.name.replace(/\.pdf$/i, ""), scanned: true, from: got.from, geo: got.geo, outline: got.outline, scanBook: got.scanBook || null }
         : { title: body.name.replace(/\.pdf$/i, ""), pages: got.pages, geo: got.geo, outline: got.outline });
     } catch (e) { return json({ error: e.message }, 400); }
   }
@@ -334,6 +517,7 @@ async function route(url, init) {
 }
 window.fetch = (input, init) => (typeof input === "string" && input.startsWith("/api/") ? route(input, init) : realFetch(input, init));
 
+WEB.pdfLines = (file) => pdfPages(file);          // for checking how a PDF is read (tests)
 WEB.hasKey = () => { try { return !!JSON.parse(read()).key; } catch (e) { return false; } };
 WEB.savedSettings = () => { try { return JSON.parse(JSON.parse(read()).settings || "{}"); } catch (e) { return {}; } };
 start();

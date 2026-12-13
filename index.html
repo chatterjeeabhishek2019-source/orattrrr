@@ -868,6 +868,27 @@
 /* 13 Dec 2026 (b): the sleep timer in the Now playing tray, and Ready with no signal */
 #np .opt.on .v { color: var(--gold); }
 #offBtn { white-space: nowrap; }
+
+/* 13 Dec 2026 (c): choosing a book's chapters (webchap.js) */
+.chapsheet .chapintro { margin: 0 0 16px; line-height: 1.5; }
+.chapsheet .chapquick { display: flex; gap: 10px; margin-bottom: 8px; }
+.chapsheet .menu .chapquick button, .chapsheet .menu button.chapall { display: inline-flex; justify-content: center; width: auto; min-height: var(--tap); padding: 10px 16px; border: var(--hair) solid var(--line2); font: var(--capw) var(--cap)/1 var(--ui); letter-spacing: .16em; text-transform: uppercase; }
+.chapsheet .menu .chapquick button:hover, .chapsheet .menu button.chapall:hover, .chapsheet .menu button.cta:hover { padding-left: 16px; }
+.chapsheet .chaplist { max-height: min(52vh, 520px); overflow: auto; border-top: var(--hair) solid var(--line); overscroll-behavior: contain; }
+.chapsheet .chaprow { display: flex; align-items: flex-start; gap: 14px; padding: 13px 2px; border-bottom: var(--hair) solid var(--line); cursor: pointer; min-height: var(--tap); }
+.chapsheet .chaprow input { width: 20px; height: 20px; margin: 3px 0 0; flex: none; accent-color: var(--gold); }
+.chapsheet .chapt { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.chapsheet .chapt b { font: 400 18px/1.3 var(--display); color: var(--ink); overflow-wrap: anywhere; }
+.chapsheet .chapt small { color: var(--faint); font: var(--capw) calc(var(--cap) - .5px)/1.2 var(--ui); letter-spacing: .16em; text-transform: uppercase; }
+.chapsheet .menu button.cta { display: flex; justify-content: center; width: 100%; min-height: 58px; margin-top: 18px; padding: 0 16px; border: 0; background: var(--ink); color: var(--solid-ink); font: var(--capw) var(--cap)/1 var(--ui); letter-spacing: var(--track); text-transform: uppercase; }
+.chapsheet .menu button.chapall { width: 100%; margin-top: 10px; }
+.chapsheet .menu button.chapall.hidden { display: none; }
+#chapAdd { margin: 14px 0 4px; }
+
+/* 13 Dec 2026 (d): a box listed under its story */
+#contentsList li.boxitem { margin-left: 22px; }
+#contentsList li.boxitem button > b { color: var(--gold); }
+#contentsList li.boxitem button { font-size: .92em; }
 </style>
 </head>
 <body>
@@ -3731,5 +3752,6 @@ refreshState(true);
 <script src="webplayer.js"></script>
 <script src="webflow.js"></script>
 <script src="webmore.js"></script>
+<script src="webchap.js"></script>
 </body>
 </html>

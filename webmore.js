@@ -93,15 +93,24 @@ async function op(name, mode, fn) {
 }
 const getPack = (k) => op("packs", "readonly", (s) => s.get(k)).catch(() => null);
 let pack = null, have = new Set();                 // this document's offline copy, and the clips it holds
-const clipKey = (i) => B.key() + "#" + audioKey(i);
+// Each clip is kept under the words it speaks (and the settings), not its place: opening more chapters of a book
+// numbers its paragraphs afresh, and must not give one paragraph another's sound.
+function wordsHash(i) {
+  const t = flat[i] ? flat[i].raw.join("\u0001") + "|" + (flat[i].text || "") : String(i);
+  let h = 2166136261;
+  for (let k = 0; k < t.length; k++) { h ^= t.charCodeAt(k); h = Math.imul(h, 16777619); }
+  return (h >>> 0).toString(36) + t.length.toString(36);
+}
+const clipKey = (i) => B.key() + "#" + wordsHash(i) + "|" + audioKey(i).split("|").slice(1).join("|");
 
 const flowFetch = fetchAudio;
 fetchAudio = function (i) {                        // eslint-disable-line no-global-assign
   const k = audioKey(i);
-  if (audioCache.has(k) || !have.size || !have.has(B.key() + "#" + k)) return flowFetch(i);
-  const p = op("clips", "readonly", (s) => s.get(B.key() + "#" + k))
+  const ck = have.size ? clipKey(i) : "";
+  if (audioCache.has(k) || !have.size || !have.has(ck)) return flowFetch(i);
+  const p = op("clips", "readonly", (s) => s.get(ck))
     .then((blob) => (blob ? URL.createObjectURL(blob) : Promise.reject(new Error("missing"))));
-  const q = p.catch(() => { audioCache.delete(k); have.delete(B.key() + "#" + k); return flowFetch(i); });
+  const q = p.catch(() => { audioCache.delete(k); have.delete(ck); return flowFetch(i); });
   audioCache.set(k, q);
   q.then((url) => { if (typeof noteClip === "function") noteClip(k, i, url); }).catch(() => {});
   return q;
@@ -227,4 +236,21 @@ $("discGo").onclick = function () {
   if (!playing) resumePlayback();
 };
 paintOff(); paintSleep();
+
+// ------------------------------------------------------------------ boxes listed under their story (13 Dec 2026 d)
+// A newspaper's data box, highlights or side piece is its own entry right after the story it goes with: shown tucked
+// under it, with an arrow for a number, and the stories numbered on their own.
+function markBoxes() {
+  if (!doc || !doc.articles) return;
+  let k = 0;
+  [...$("contentsList").children].forEach((li, n) => {
+    const a = doc.articles[n], num = li.querySelector("button > b");
+    if (!a) return;
+    li.classList.toggle("boxitem", !!a.box);
+    if (a.box) { if (num && num.textContent !== "\u21b3") num.textContent = "\u21b3"; return; }
+    k++;
+    if (num && num.textContent !== k + ".") num.textContent = k + ".";
+  });
+}
+new MutationObserver(markBoxes).observe($("contentsList"), { childList: true });
 })();

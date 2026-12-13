@@ -26,6 +26,7 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} },
 };
 function docKey(d) {                                // the same document opened again gets the same key
+  if (d.fullKey) return d.fullKey;                   // chapters chosen from a book: the book's own key (webchap.js)
   const text = d.title + "|" + d.paras.length + "|" + d.paras.slice(0, 12).map((p) => p.sentences.join(" ")).join(" ").slice(0, 600);
   let h = 2166136261;
   for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 16777619); }
@@ -127,6 +128,10 @@ new MutationObserver(decorateContents).observe($("contentsList"), { childList: t
 $("readTicked").addEventListener("click", () => { if (doc && doc.book) npOpen(); });
 
 // ------------------------------------------------------------------ bookmarks: where you stopped, and marks by hand
+// Places are kept by the paragraph's number in the whole book (13 Dec 2026 c), so opening more of its chapters, which
+// numbers the open paragraphs afresh, moves no bookmark. G: open paragraph -> the book's; L: the book's -> open (-1: shut).
+const G = (pi) => (doc && doc.gpi ? doc.gpi[pi] : pi);
+const L = (g) => (doc && doc.gpi ? doc.gpi.indexOf(g) : g);
 const PLACES = "orattrrr.places", MARKS = "orattrrr.marks";
 let key = null, lastSaved = 0;
 function savePlace(force) {
@@ -135,7 +140,7 @@ function savePlace(force) {
   if (!force && Date.now() - lastSaved < 4000) return;
   lastSaved = Date.now();
   const all = store.get(PLACES, {});
-  all[key] = { pi: at.pi, si: at.si, when: Date.now(), title: doc.title, where: where(at.pi) };
+  all[key] = { pi: G(at.pi), si: at.si, when: Date.now(), title: doc.title, where: where(at.pi) };
   const keys = Object.keys(all).sort((a, b) => all[b].when - all[a].when);
   keys.slice(200).forEach((k) => delete all[k]);           // the 200 most recent documents
   store.set(PLACES, all);
@@ -149,11 +154,15 @@ function resumeCard() {
   const old = $("resumeBox"); if (old) old.remove();
   if (!doc || !key) return;
   const p = store.get(PLACES, {})[key];
-  if (!p || (p.pi === 0 && p.si === 0) || !doc.paras[p.pi]) return;
+  if (!p || (p.pi === 0 && p.si === 0)) return;
+  const pi = L(p.pi);
+  if (pi < 0 && !window.webChapOpen) return;
+  if (pi >= 0 && !doc.paras[pi]) return;
   const box = el("div", "note resume"); box.id = "resumeBox";
-  const txt = el("span", "", "You stopped at " + (p.where ? p.where + ": " : "") + "“" + snippet(p.pi, p.si) + "”, " + ago(p.when) + ".");
-  const go = el("button", "btn primary", "Continue listening"); go.type = "button";
-  go.onclick = () => { box.remove(); playFrom(p.pi, p.si); npOpen(); };
+  const txt = el("span", "", pi >= 0 ? "You stopped at " + (p.where ? p.where + ": " : "") + "“" + snippet(pi, p.si) + "”, " + ago(p.when) + "."
+    : "You stopped in " + (p.where || "a chapter") + ", " + ago(p.when) + ". That chapter is not open now.");
+  const go = el("button", "btn primary", pi >= 0 ? "Continue listening" : "Open that chapter too"); go.type = "button";
+  go.onclick = () => { box.remove(); if (pi >= 0) { playFrom(pi, p.si); npOpen(); } else window.webChapOpen(p.pi, p.si); };
   const x = el("button", "btn", "Start from the beginning"); x.type = "button"; x.onclick = () => box.remove();
   box.append(txt, el("span", "row")); box.lastChild.append(go, x);
   $("notes").before(box);
@@ -171,8 +180,8 @@ function addMark() {
   if (!at) return say("Open a document first.", true);
   const name = prompt("Name this bookmark (optional):", "");
   if (name === null) return;
-  const list = marksHere().filter((m) => !(m.pi === at.pi && m.si === at.si));
-  list.push({ pi: at.pi, si: at.si, name: name.trim().slice(0, 80), when: Date.now(), where: where(at.pi) });
+  const list = marksHere().filter((m) => !(m.pi === G(at.pi) && m.si === at.si));
+  list.push({ pi: G(at.pi), si: at.si, name: name.trim().slice(0, 80), when: Date.now(), where: where(at.pi) });
   list.sort((a, b) => a.pi - b.pi || a.si - b.si);
   setMarks(list);
   say("Bookmarked: " + (name.trim() || "“" + snippet(at.pi, at.si) + "”") + ".");
@@ -184,9 +193,10 @@ function openMarks() {
   add("Bookmark this spot", "the sentence being read", () => { sheetClose("markSheet"); addMark(); });
   marksHere().forEach((m, i) => {
     const row = el("div", "markrow");
-    const b = el("button", "", m.name || "“" + snippet(m.pi, m.si) + "”"); b.type = "button";
-    b.appendChild(el("small", "", [m.where, ago(m.when)].filter(Boolean).join(" · ")));
-    b.onclick = () => { sheetClose("markSheet"); playFrom(m.pi, m.si); npOpen(); };
+    const pi = L(m.pi);
+    const b = el("button", "", m.name || (pi >= 0 ? "“" + snippet(pi, m.si) + "”" : m.where || "A bookmark")); b.type = "button";
+    b.appendChild(el("small", "", [m.where, pi < 0 ? "chapter not open" : "", ago(m.when)].filter(Boolean).join(" · ")));
+    b.onclick = () => { sheetClose("markSheet"); if (pi >= 0) { playFrom(pi, m.si); npOpen(); } else if (window.webChapOpen) window.webChapOpen(m.pi, m.si); };
     const x = el("button", "markdel", "×"); x.type = "button"; x.title = "Remove this bookmark"; x.setAttribute("aria-label", "Remove bookmark");
     x.onclick = () => { const l = marksHere(); l.splice(i, 1); setMarks(l); openMarks(); };
     row.append(b, x); list.appendChild(row);
@@ -564,5 +574,5 @@ async function makeFiles(groups) {
   if (saving === mine) { paintSaving(); if (!saveSheet.classList.contains("open")) say(mine.message, mine.failed); }
 }
 // for webmore.js (13 Dec 2026 b): listening with no signal uses the document's key, the ticks and the bookshelf
-window.WEBBOOKS = { key: () => key, chosenUnits, sheetBox, onShelf: () => onShelf, shelfAdd: () => shelfAdd() };
+window.WEBBOOKS = { key: () => key, chosenUnits, sheetBox, onShelf: () => onShelf, shelfAdd: () => shelfAdd(), docKey, slim };
 })();

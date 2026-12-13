@@ -106,7 +106,7 @@ _mac_sensitivity = server.with_sensitivity
 
 def with_sensitivity(doc):
     """The Mac's notes about a page, without the parts about Masked mode, the Mac's voice or the AI brain."""
-    doc = _mac_sensitivity(doc)
+    doc = books.finish_boxes(_mac_sensitivity(doc))     # boxes found by the photo and link readers (13 Dec 2026 d)
     notes = []
     for note in doc["notes"]:
         note = reword(note)
@@ -309,6 +309,13 @@ _BODY_PARTS = {"articlebody", "article-body", "articlecontent", "article-content
                "storycontent", "entry-content", "post-content", "post-body", "content-body", "article__body", "article-text",
                "story-details", "story_details", "full-details", "artText", "arttext"}
 _BLOCK_TAGS = {"p", "h1", "h2", "h3", "h4", "h5", "li", "blockquote", "dd"}
+# Boxes that go with the article (13 Dec 2026 d): a fact box, highlights, a data panel. Read after the article, announced.
+# Pull quotes (the article's own words again, set big) are left out.
+_BOX_PARTS = {"factbox", "fact-box", "facts", "factfile", "fact-file", "keyfacts", "key-facts", "quickfacts", "quick-facts",
+              "infobox", "info-box", "highlights", "story-highlights", "keypoints", "key-points", "takeaways", "key-takeaways",
+              "tldr", "explainer", "inset", "boxout", "callout", "databox", "data-box", "at-a-glance", "ataglance",
+              "glance", "summary-box", "storybox", "story-box", "sidebox", "side-box", "textbox", "text-box"}
+_PULL_PARTS = {"pullquote", "pull-quote", "pullout", "pull-out", "pulled-quote", "pq"}
 _VOID_TAGS = {"br", "img", "hr", "input", "meta", "link", "source", "wbr", "area", "base", "col", "embed", "param", "track"}
 _JUNK_HEAD = re.compile(r"^(related|more (from|on|stories|news)|read (more|also|next)|also read|recommended|trending|popular|"
                         r"share|comments?|follow us|newsletter|subscribe|advertisement|you may also like|top stories|latest( news)?|"
@@ -346,6 +353,7 @@ class _WebArticle(_HTMLParser):
         self.cur, self.links, self.kind = None, 0, "p"
         self.blocks = []                           # {"t", "kind", "article", "body", "links"}
         self.title, self.in_title, self.in_a, self.meta_title = "", False, 0, ""
+        self.box = self.boxes = 0                  # the box being read (1, 2, ...), 0 outside one
 
     def handle_starttag(self, tag, attrs):
         a = dict((k, v or "") for k, v in attrs)
@@ -363,14 +371,26 @@ class _WebArticle(_HTMLParser):
         own_head = tag == "header" and self.article > 0          # an article's own header: its headline and standfirst
         skips = ((tag in _SKIP_TAGS and not own_head) or (bool(parts & _SKIP_PARTS) and not page) or role in ("navigation", "complementary", "banner", "contentinfo", "dialog")
                  or a.get("aria-hidden") == "true" or "hidden" in a or a.get("itemprop") in ("caption", "associatedMedia", "image"))
+        inside = self.article > 0 or self.body > 0
+        boxy = inside and bool(parts & _BOX_PARTS) and not (parts & (_SKIP_PARTS - {"sidebar", "widget", "aside"}))
+        if boxy and not self.skip:
+            skips = False                          # an aside in the article that is a box: kept, apart
+        if parts & _PULL_PARTS or ({"pull", "quote"} <= parts):
+            skips = True
         art = tag in ("article", "main") or role == "main"
         body = a.get("itemprop") == "articleBody" or bool(parts & {p.lower() for p in _BODY_PARTS})
+        if boxy and not self.skip and not self.box:
+            self._flush()
+            self.boxes += 1
+            self.box = self.boxes
+        else:
+            boxy = False
         if tag in _BLOCK_TAGS and not self.skip and not skips:
             self._flush()
             self.cur, self.links, self.kind = [], 0, ("h" if tag in ("h2", "h3", "h4", "h5") else "h1" if tag == "h1" else "p")
         if tag == "a":
             self.in_a += 1
-        self.stack.append((tag, skips, art, body))
+        self.stack.append((tag, skips, art, body, boxy))
         self.skip += skips
         self.article += art
         self.body += body
@@ -378,12 +398,14 @@ class _WebArticle(_HTMLParser):
     def handle_endtag(self, tag):
         if tag == "title":
             self.in_title = False
-        if tag in _VOID_TAGS or not any(t == tag for t, *_ in self.stack):
+        if tag in _VOID_TAGS or not any(e[0] == tag for e in self.stack):
             return
         while self.stack:
-            t, skips, art, body = self.stack.pop()
-            if t in _BLOCK_TAGS and not self.skip:
+            t, skips, art, body, boxy = self.stack.pop()
+            if (t in _BLOCK_TAGS or boxy) and not self.skip:
                 self._flush()
+            if boxy:
+                self.box = 0
             self.skip -= skips
             self.article -= art
             self.body -= body
@@ -404,8 +426,8 @@ class _WebArticle(_HTMLParser):
         if self.cur is not None:
             text = re.sub(r"\s+", " ", "".join(self.cur)).strip()
             if text:
-                self.blocks.append({"t": text, "kind": self.kind, "article": self.article > 0, "body": self.body > 0,
-                                    "links": self.links / max(1, len(text))})
+                self.blocks.append({"t": text, "kind": self.kind, "article": self.article > 0, "body": self.body > 0 or bool(self.box),
+                                    "links": self.links / max(1, len(text)), "box": self.box})
         self.cur = None
 
 
@@ -424,9 +446,13 @@ def web_article(html, url=""):
     title = re.sub(r"\s+", " ", h1 or parser.meta_title or parser.title).strip()
     if not h1:                                     # "Headline | The Site" -> "Headline"
         title = re.sub(r"\s+[|–—-]\s+[^|–—-]{2,40}$", "", title)
-    out = []
+    out, boxes = [], {}
     for n, b in enumerate(blocks):
         t = b["t"]
+        if b.get("box"):                           # a box: kept for after the article (13 Dec 2026 d)
+            if not (b["links"] > 0.6 and len(t) < 300) and not _JUNK_LINE.match(t):
+                boxes.setdefault(b["box"], []).append(b)
+            continue
         if b["links"] > 0.6 and len(t) < 300:      # a related link, a list of links
             continue
         if _JUNK_LINE.match(t) or (len(t) < 160 and _CREDIT_LINE.search(t)):
@@ -446,7 +472,21 @@ def web_article(html, url=""):
             out.append(t)
     while out and len(out[-1]) < 70 and not re.search(r"[.!?।]$", out[-1]):
         out.pop()                                  # a heading left at the end with nothing under it
+    story = " ".join(out)
+    for group in boxes.values():
+        own = group[0]["t"] if len(group) > 1 and (group[0]["kind"] in ("h", "h1") or (len(group[0]["t"]) <= 60
+                                                     and not re.search(r"[.!?।]$", group[0]["t"]))) else ""
+        texts = [b["t"] for b in (group[1:] if own else group)]
+        if not texts or sum(len(t) for t in texts) < 40 or books._repeats(" ".join(texts), story) > 0.8:
+            continue                               # empty, or the article's own words again
+        kind = books.box_kind(own, texts)
+        out.append(BoxHead(books.box_heading(kind, own.rstrip(":"), texts)))
+        out.extend(texts)
     return title or url, out
+
+
+class BoxHead(str):
+    """The spoken heading before a box (a heading paragraph of its own)."""
 
 
 def _same(a, b):
@@ -469,7 +509,7 @@ def _load_url(url):
     title, texts = web_article(page, url)
     if sum(len(t) for t in texts) < 200:
         return _mac_load_url(url)                 # the Mac's reader, as before
-    return extract.build(title, "web", [(1, False, t) for t in texts])
+    return extract.build(title, "web", [(1, False, t, None, True) if isinstance(t, BoxHead) else (1, False, t) for t in texts])
 
 
 _mac_load_url = extract.load_url
@@ -1409,7 +1449,10 @@ def _web_routes(method, path, headers, data):
         if path == "/api/load-pages":
             body = json.loads(data.decode("utf-8"))
             if body.get("scanned"):
-                doc = books.book_document(body["title"], body.get("geo") or [], body.get("outline"), ocr=True, first=int(body.get("from") or 1))
+                doc = books.book_document(body["title"], body.get("geo") or [], body.get("outline"), ocr=True, first=int(body.get("from") or 1),
+                                          need=1 if body.get("scanBook") else 2)
+                if body.get("scanBook"):                  # chapters chosen before Google read the pages (webchap.js)
+                    doc["scanBook"] = body["scanBook"]
                 return _reply(200, server.with_sensitivity(doc))
             return _reply(200, server.with_sensitivity(load_pages(body["title"], body["pages"], body.get("geo"), body.get("outline"))))
         if path == "/api/scan-page":

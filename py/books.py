@@ -89,6 +89,7 @@ def _blocks_from_pages(pages, first=1):
     body = statistics.median(heights) if heights else 10
     blocks, cur, prev = [], None, None
     for n, p in enumerate(pages, first):
+        n = p.get("n") or n                       # chosen chapters of a scanned book: pages with gaps between them
         lines = p["lines"]
         if not lines:
             continue
@@ -96,6 +97,11 @@ def _blocks_from_pages(pages, first=1):
         left = min(l["x"] for l in wide)
         right = max(l["x"] + l["w"] for l in wide)
         edges = {}                                 # a page in columns (13 Dec 2026): each column's own left and right
+        box_right, box_left = {}, {}               # and each box's edges (13 Dec 2026 d)
+        for l in lines:
+            if l.get("b"):
+                box_right[l["b"]] = max(box_right.get(l["b"], 0), l["x"] + l["w"])
+                box_left[l["b"]] = min(box_left.get(l["b"], 1e9), l["x"])
         for l in lines:
             if "r" in l:
                 e = edges.setdefault(l["r"], [l["x"], l["x"] + l["w"]])
@@ -105,7 +111,11 @@ def _blocks_from_pages(pages, first=1):
                 left, right = edges[l["r"]]
             t = l["t"].strip()
             big = l["h"] >= body * 1.3
+            box = ("%s:%s" % (n, l["b"])) if l.get("b") else None
+            style = (l.get("f") or "", l.get("k") or "")
             new = cur is None
+            if not new and (box != cur.get("box") or (style[0] and prev["style"][0] and style != prev["style"] and not big and not cur["big"])):
+                new = True                         # a box begins or ends; or the typeface or ink colour changes (13 Dec 2026 d)
             if not new:
                 same_page = prev["page"] == n
                 gap = l["y"] - (prev["y"] + prev["h"]) if same_page else 0
@@ -120,6 +130,9 @@ def _blocks_from_pages(pages, first=1):
                     new = True
                 elif short and ended:
                     new = True
+                elif box and box == cur.get("box") and (t[:1].isupper() or t[:1].isdigit()) and prev["t"].rstrip()[-1:] not in ",(-–" \
+                        and prev["w"] < (box_right[l["b"]] - box_left[l["b"]]) * 0.9:
+                    new = True                     # a row of a data box or a list: a line short of the box's width ends it
                 elif not same_page and ended and (indent or not prev["t"].rstrip()):
                     new = True
                 elif re.match(r"^(?:[•▪●◦\-–*]|\(?\d{1,2}[.)])\s", t):
@@ -127,16 +140,19 @@ def _blocks_from_pages(pages, first=1):
                 elif CHAPTER_WORD.match(t) and len(t) < 60 and ended:
                     new = True
             if new:
-                cur = {"page": n, "t": t, "big": big, "h": l["h"]}
+                cur = {"page": n, "t": t, "big": big, "h": l["h"], "box": box, "chars": {}}
                 blocks.append(cur)
             else:
                 if cur["t"].endswith("-") and t[:1].islower():
                     cur["t"] = cur["t"][:-1] + t
                 else:
                     cur["t"] = cur["t"] + " " + t
-            prev = dict(l, page=n, t=t, right=right)
+            cur["chars"][style] = cur["chars"].get(style, 0) + len(t)
+            prev = dict(l, page=n, t=t, right=right, style=style)
     for b in blocks:
         b["t"] = re.sub(r"\s+", " ", extract.clean(b["t"])).strip()
+        chars = b.pop("chars")
+        b["style"] = max(chars, key=chars.get) if chars else ("", "")
     return [b for b in blocks if b["t"]]
 
 
@@ -145,7 +161,7 @@ def _fits(title, text):
     return bool(a) and bool(b) and (b.startswith(a[:40]) or a.startswith(b[:40]))
 
 
-def _outline_starts(blocks, outline, npages):
+def _outline_starts(blocks, outline, npages, need=2):
     """The block index where each outline entry starts."""
     if not outline:
         return []
@@ -165,7 +181,7 @@ def _outline_starts(blocks, outline, npages):
         else:
             starts.append((at, o["title"]))
         last = at
-    return starts if len(starts) >= 2 else []
+    return starts if len(starts) >= need else []
 
 
 def _heading_starts(blocks):
@@ -236,7 +252,7 @@ def chapters(texts_and_pages, starts, ocr=False):
     return out, arts
 
 
-def book_document(title, pages, outline=None, ocr=False, first=1):
+def book_document(title, pages, outline=None, ocr=False, first=1, need=2):
     """The PDF reader's pages (lines with their places) -> a document, split into chapters where it can be.
     ocr: the pages are scans read by Google Vision (places are fractions of the page; scaled to points here)."""
     if ocr:
@@ -248,11 +264,15 @@ def book_document(title, pages, outline=None, ocr=False, first=1):
     blocks = _blocks_from_pages(pages, first)
     if not blocks:
         raise extract.LoadError("No print could be read on these pages." if ocr else "This PDF has no text in it.")
-    starts = _outline_starts(blocks, outline or [], len(pages)) or _heading_starts(blocks)
+    starts = _outline_starts(blocks, outline or [], len(pages), need) or _heading_starts(blocks)
     paper = not starts and any((p.get("cols") or 1) >= 3 for p in pages)
     if paper:
         starts = _headline_starts(blocks)
-    items, arts = chapters([(b["page"], b["t"]) for b in blocks], starts, ocr)
+    boxes = {"box": 0, "aside": 0, "quotes": 0}
+    if paper and starts:
+        items, arts, boxes = paper_articles(blocks, starts, ocr)
+    else:
+        items, arts = chapters([(b["page"], b["t"]) for b in blocks], starts, ocr)
     notes = []
     if ocr:
         notes.append("%d scanned page%s read by Google Vision. Check for misread words; amounts that may be misread are "
@@ -261,13 +281,27 @@ def book_document(title, pages, outline=None, ocr=False, first=1):
         notes.append("Page numbers and the titles printed at the top or foot of each page are left out "
                      "(%d line%s)." % (removed, "" if removed == 1 else "s"))
     if arts and paper:
+        main = len([a for a in arts if a["title"] != OPENING and not a.get("box")])
         notes.append("This looks like a newspaper or magazine page: it was read column by column and split into %d "
                      "article%s at the headlines. Tick the ones you want, then press Read selected."
-                     % (len([a for a in arts if a["title"] != OPENING]), "" if len(arts) == 1 else "s"))
+                     % (main, "" if main == 1 else "s"))
+        extra = []
+        if boxes["box"] + boxes["aside"]:
+            n = boxes["box"] + boxes["aside"]
+            extra.append("%d box%s and side piece%s (told apart by %s) %s read after the story %s belong%s to, and listed under it"
+                         % (n, "" if n == 1 else "es", "" if n == 1 else "s",
+                            "their tint" if not boxes["aside"] else "their type and colour" if not boxes["box"] else "their tint, type and colour",
+                            "is" if n == 1 else "are", "it" if n == 1 else "they", "s" if n == 1 else ""))
+        if boxes["quotes"]:
+            extra.append("%d pull quote%s that repeat%s the story's own words %s left out"
+                         % (boxes["quotes"], "" if boxes["quotes"] == 1 else "s", "s" if boxes["quotes"] == 1 else "",
+                            "is" if boxes["quotes"] == 1 else "are"))
+        if extra:
+            notes.append(". ".join(e[0].upper() + e[1:] for e in extra) + ".")
     elif arts:
         notes.append("Split into %d chapter%s%s. Tick the ones you want, then press Read selected."
                      % (len([a for a in arts if a["title"] != OPENING]), "" if len(arts) == 1 else "s",
-                        " from the book's own contents" if outline and _outline_starts(blocks, outline, len(pages)) else ""))
+                        " from the book's own contents" if outline and _outline_starts(blocks, outline, len(pages), need) else ""))
     if extract.looks_garbled(" ".join(b["t"] for b in blocks[:400])):
         notes.append("This text looks garbled. The file may use an old Hindi font that cannot be read reliably.")
     doc = extract.build(title, "file", items, notes)
@@ -284,7 +318,223 @@ def _headline_starts(blocks):
     body = heights[len(heights) // 2]
     starts = [i for i, b in enumerate(blocks) if b["big"] and b["h"] >= body * 1.6 and 3 <= len(b["t"]) <= 160
               and not (i and blocks[i - 1]["big"] and blocks[i - 1]["h"] >= b["h"] * 0.9)]
+    # a heading inside a box (13 Dec 2026 d) is the box's own: the box goes with the story before it
+    starts = [i for k, i in enumerate(starts) if not (blocks[i].get("box") and k and any(not blocks[j].get("box") for j in starts[:k]))]
     return _titled(blocks, starts) if len(starts) >= 2 else []
+
+
+# ------------------------------------------------------------------ a newspaper page's boxes and asides (13 Dec 2026 d)
+# The user's request: a page has stories, and beside them data boxes, highlights and side pieces. These are told apart
+# by what sets them apart in print: a tint behind them (the PDF reader marks such lines with their box), or a type and
+# colour of their own. Each is read after the story it stands in, announced, and listed under it. A pull quote (the
+# story's own words again, in bigger type) is left out; a standfirst under the headline is kept where it is.
+BOX_MARK = "⁣box⁣"                        # a box's title, until finish_boxes() names it (photos, web)
+_HIGHLIGHTS = re.compile(r"^(key )?(highlights?|points|takeaways|key points|at a glance|in brief|in short|quick (read|take)s?|"
+                         r"what we know|the big picture|tl;?dr|top (points|takeaways))\b", re.I)
+_BULLET = re.compile(r"^\s*(?:[•▪●◦■□►▶➤✓✔\-–*]|\(?\d{1,2}[.)])\s")
+
+
+def _words(t):
+    return re.findall(r"[^\W_]+", t.lower())
+
+
+def _repeats(text, rest):
+    """How much of `text` is the same words, in the same order, as somewhere in `rest` (0 to 1)."""
+    w = _words(text)
+    if len(w) < 4:
+        return 0.0
+    grams = {tuple(w[i:i + 3]) for i in range(len(w) - 2)}
+    r = _words(rest)
+    have = {tuple(r[i:i + 3]) for i in range(len(r) - 2)}
+    return len(grams & have) / max(1, len(grams))
+
+
+def box_kind(title, texts):
+    words = sum(len(_words(t)) for t in texts)
+    if _HIGHLIGHTS.match(title or "") or (len(texts) >= 2 and sum(1 for t in texts if _BULLET.match(t)) >= len(texts) * 0.6):
+        return "highlights"
+    if not title and texts and texts[0][:1] in "\"“‘'" and words <= 80:
+        return "quote"
+    return "box"
+
+
+def _hindi(texts):
+    letters = "".join(texts)
+    dev = len(re.findall(r"[ऀ-ॿ]", letters))
+    return dev > len(re.findall(r"[A-Za-z]", letters))
+
+
+def box_heading(kind, title, texts):
+    """What is said before a box: "Alongside this story, a box: In numbers." (in Hindi on a Hindi page)."""
+    title = (title or "").strip().rstrip(".:;")
+    if _hindi([title] + list(texts)):
+        if kind == "highlights":
+            return "इस ख़बर की मुख्य बातें" + (": " + title if title and not _HIGHLIGHTS.match(title) else "") + "।"
+        if kind == "quote":
+            return "इस ख़बर के साथ एक उद्धरण" + (": " + title if title else "") + "।"
+        return "इस ख़बर के साथ एक बॉक्स" + (": " + title if title else "") + "।"
+    if kind == "highlights":
+        return "Alongside this story, the highlights" + (": " + title if title and not _HIGHLIGHTS.match(title) else "") + "."
+    if kind == "quote":
+        return "Alongside this story, a quote" + (": " + title if title else "") + "."
+    return "Alongside this story, a box" + (": " + title if title else "") + "."
+
+
+def box_label(kind, title):
+    """Its name in the contents: "Box · In numbers"."""
+    word = {"highlights": "Highlights", "quote": "Quote"}.get(kind, "Box")
+    title = (title or "").strip()
+    return word if not title or _norm(title) == _norm(word) else word + " · " + title
+
+
+def _box_title(group, body_h):
+    """A box's own heading: its first paragraph, when it is short and set apart (bigger, or another type), and not the
+    first item of a list."""
+    if len(group) < 2:
+        return ""
+    first = group[0]
+    t = first["t"]
+    others = group[1:]
+    own = first["big"] or first["h"] > max(b["h"] for b in others) * 1.08 or first.get("style") != others[0].get("style")
+    if len(t) <= 80 and len(_words(t)) <= 12 and t.rstrip()[-1:] not in ".;" and (own or t.isupper()) and not _BULLET.match(t):
+        return t.rstrip(":")
+    return ""
+
+
+def dropped_before(kept, k, main):
+    """True when the block just before main[k] was left out (so main[k] may finish kept[-1]'s sentence)."""
+    return k > 0 and main[k - 1] is not kept[-1] and kept[-1] is not main[k - 1]
+
+
+def paper_articles(blocks, starts, ocr=False):
+    """A newspaper page's blocks and headline starts -> blocks for extract.build, the articles, and what was done."""
+    out, arts = [], []
+    done = {"box": 0, "aside": 0, "quotes": 0}
+    marks = dict(starts)
+    first = starts[0][0]
+    ranges = []
+    if first > 0:
+        ranges.append((None, 0, first))
+    for k, (i, title) in enumerate(starts):
+        ranges.append((title, i, starts[k + 1][0] if k + 1 < len(starts) else len(blocks)))
+    hs = sorted(b["h"] for b in blocks if not b["big"]) or [10]
+    page_body = hs[len(hs) // 2]
+
+    def emit(title, group, page, box=None):
+        n = len(arts)
+        if box:
+            texts = [b["t"] for b in group]
+            arts.append({"title": box_label(box, title), "page": page, "verified": not ocr, "box": box})
+            out.append((page, False, box_heading(box, title, texts), n, True))
+        else:
+            arts.append({"title": title, "page": page, "verified": not ocr})
+            out.append((page, False, title, n, True))
+        for b in group:
+            out.append((b["page"], ocr, b["t"], n, False))
+
+    for title, s, e in ranges:
+        group = blocks[s:e]
+        if title is None:                          # before the first headline: as before
+            n = len(arts)
+            arts.append({"title": OPENING, "page": group[0]["page"], "verified": not ocr})
+            out.append((group[0]["page"], False, OPENING, n, True))
+            for b in group:
+                out.append((b["page"], ocr, b["t"], n, False))
+            continue
+        head = group[0]
+        rest = group[1:] if (_fits(title, head["t"]) or _norm(head["t"]) == _norm(title)) else group[:]
+        if rest and ": " in title and _fits(title.split(": ", 1)[1], rest[0]["t"]):
+            rest = rest[1:]                         # a second title line joined into the title
+        main, boxes = [], []
+        for b in rest:
+            if b.get("box"):
+                if boxes and boxes[-1][0] == b["box"]:
+                    boxes[-1][1].append(b)
+                else:
+                    boxes.append((b["box"], [b]))
+            else:
+                main.append(b)
+        # the story's own type: what most of its letters are set in
+        count = {}
+        for b in main:
+            if not b["big"]:
+                count[b["style"]] = count.get(b["style"], 0) + len(b["t"])
+        body_style = max(count, key=count.get) if count else None
+        body_h = statistics.median([b["h"] for b in main if b["style"] == body_style] or [page_body])
+        # pull quotes: bigger, or other, type repeating the story's own words
+        story = " ".join(b["t"] for b in main)
+        kept = []
+        for k, b in enumerate(main):
+            w = len(_words(b["t"]))
+            set_apart = b["h"] >= body_h * 1.2 or (body_style and b["style"] != body_style)
+            others = story.replace(b["t"], " ")
+            if k >= 1 and set_apart and 4 <= w <= 70 and _repeats(b["t"], others) >= 0.6:
+                done["quotes"] += 1
+                continue
+            if kept and dropped_before(kept, k, main) and kept[-1]["t"].rstrip()[-1:] not in ENDS and b["t"][:1].islower():
+                kept[-1] = dict(kept[-1], t=kept[-1]["t"] + " " + b["t"])    # the sentence the quote stood in, joined again
+                continue
+            kept.append(b)
+        main = kept
+        # asides: a run of paragraphs, after the story has begun, in a type and colour of their own, of some length
+        if body_style and body_style[0]:
+            body_at = next((k for k, b in enumerate(main) if b["style"] == body_style and not b["big"]), None)
+            if body_at is not None:
+                keep, run = [], []
+
+                def close(run):
+                    words = sum(len(_words(b["t"])) for b in run)
+                    if len(run) >= 2 and words >= 30:
+                        boxes.append((None, run))
+                        done["aside"] += 1
+                    else:
+                        keep.extend(run)
+                for k, b in enumerate(main):
+                    if k > body_at and b["style"] != body_style:
+                        run.append(b)
+                        continue
+                    if run:
+                        close(run)
+                        run = []
+                    keep.append(b)
+                if run:
+                    close(run)
+                main = keep
+        if not main and boxes:                     # a story that is all box: it is the story
+            main = [b for _, g in boxes for b in g]
+            boxes = []
+        emit(title, main, head["page"])
+        for key, g in boxes:
+            if key is not None:
+                done["box"] += 1
+            own = _box_title(g, body_h)
+            body = g[1:] if own else g
+            if not body:
+                body, own = g, ""
+            emit(own, body, g[0]["page"], box=box_kind(own, [b["t"] for b in body]))
+    return out, arts, done
+
+
+def finish_boxes(doc):
+    """Boxes marked by the photo and link readers (their title starts with BOX_MARK): named in the contents, and their
+    heading said as "Alongside this story, a box: ..."."""
+    arts = doc.get("articles") or []
+    for n, a in enumerate(arts):
+        t = a.get("title") or ""
+        if not t.startswith(BOX_MARK):
+            continue
+        kind, _, title = t[len(BOX_MARK):].partition(BOX_MARK)
+        kind = kind if kind in ("box", "highlights", "quote") else "box"
+        texts = [" ".join(p["sentences"]) for p in doc["paras"] if p.get("article") == n and not p.get("headline")]
+        if not texts and title:
+            texts = [title]
+        a["title"] = box_label(kind, title)
+        a["box"] = kind
+        for p in doc["paras"]:
+            if p.get("article") == n and p.get("headline"):
+                p["sentences"] = [box_heading(kind, title, texts)]
+                break
+    return doc
 
 
 # ------------------------------------------------------------------ text already in paragraphs (Word, plain text)

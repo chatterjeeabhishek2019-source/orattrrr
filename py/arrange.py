@@ -36,7 +36,7 @@ SYSTEM = """You sort the text lines of one photographed newspaper or magazine pa
 Return one JSON object:
   "header": line numbers of the page's running head: section name, date line, edition, page number (these are not read aloud)
   "skip": line numbers that must not be read aloud: masthead or the newspaper's name, page numbers, advertisements, pull quotes that repeat the article's text, photo captions and photo credits, labels on pictures, numbers inside charts and tables, logos
-  "articles": [{"headline": [line numbers of the headline, in order], "body": [line numbers of the article's text, in the order a person would read them]}]
+  "articles": [{"headline": [line numbers of the headline, in order], "body": [line numbers of the article's text, in the order a person would read them], "kind": "article", "box", "highlights" or "quote" (see below), "with": for a box, the position in this list (0 = the first) of the article it goes with, else -1}]
   "amounts": every amount of money printed on the page, read from the photo yourself: [{"i": the line number it is on, "text": the amount exactly as printed, with its currency sign, e.g. "₹1,199" or "$6.39" or "Rs 450"}]
 
 Rules:
@@ -45,16 +45,58 @@ Rules:
 - Body text runs down one column, then continues at the top of the next column of the same article.
 - A second story under its own headline is its own article.
 - A box or panel of several short items under one label (for example "NEW ON SHELVES", "QUICK PICKS", "IN BRIEF") is ONE article: the label is its headline and all the items, in order, are its body. Do not make an article of each item.
+- A box that goes with one article (a data or "key numbers" box, a table, a highlights list, a short side piece or note, a quotation set apart that is NOT repeated in the article's text), usually on a tint, in a frame, or in another typeface or colour: its own entry right after that article, with "kind" "box" ("highlights" for a list of key points, "quote" for such a quotation) and "with" the position of that article. Its label, if any, is its headline. Everything else has "kind" "article" and "with" -1.
 - Do not rewrite or merge lines; return numbers only, except in "amounts"."""
 
 _INTS = {"type": "ARRAY", "items": {"type": "INTEGER"}}
 SCHEMA = {"type": "OBJECT", "properties": {
     "header": _INTS, "skip": _INTS,
-    "articles": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {"headline": _INTS, "body": _INTS},
-                                             "required": ["headline", "body"]}},
+    "articles": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {"headline": _INTS, "body": _INTS,
+                                                                              "kind": {"type": "STRING", "enum": ["article", "box", "highlights", "quote"]},
+                                                                              "with": {"type": "INTEGER"}},
+                                             "required": ["headline", "body", "kind", "with"]}},
     "amounts": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {"i": {"type": "INTEGER"}, "text": {"type": "STRING"}},
                                             "required": ["i", "text"]}}},
     "required": ["header", "skip", "articles", "amounts"]}
+
+
+# ---------------------------------------------------------------- boxes that go with an article (13 Dec 2026 d)
+BOX_MARK = "\u2063box\u2063"                      # as books.BOX_MARK: books.finish_boxes() names the box and its heading
+
+
+def _kind(k):
+    return k if k in ("box", "highlights", "quote") else "article"
+
+
+def _same_words(a, b):
+    n = lambda t: re.sub(r"\W+", "", str(t or "")).lower()   # noqa: E731
+    return bool(n(a)) and (n(a) == n(b) or (len(n(a)) > 12 and (n(b).startswith(n(a)) or n(a).startswith(n(b)))))
+
+
+def with_boxes(articles, belongs):
+    """Each box put right after the article it goes with (belongs(box, article)), or, if that is not named, after the
+    article before it. A box with no article before it is read as an article of its own."""
+    out, placed = [], set()
+    for a in articles:
+        if a.get("kind", "article") != "article":
+            continue
+        out.append(a)
+        for b in articles:
+            if id(b) not in placed and b.get("kind", "article") != "article" and belongs(b, a):
+                out.append(dict(b, box=True))
+                placed.add(id(b))
+    for k, b in enumerate(articles):              # a box whose article was not named: after the article before it
+        if id(b) in placed or b.get("kind", "article") == "article":
+            continue
+        before = next((m for m in reversed(articles[:k]) if m.get("kind", "article") == "article"), None)
+        if before is None:
+            out.insert(0, dict(b, kind="article"))
+            continue
+        at = out.index(before) + 1
+        while at < len(out) and out[at].get("box"):
+            at += 1
+        out.insert(at, dict(b, box=True))
+    return out
 
 
 class ArrangeError(Exception):
@@ -98,7 +140,8 @@ def parse(reply, n):
         if isinstance(item, dict):
             head, body = clean(item.get("headline")), clean(item.get("body"))
             if body:
-                articles.append({"headline": head, "body": body})
+                articles.append({"headline": head, "body": body, "kind": _kind(item.get("kind")),
+                                 "with": item.get("with") if isinstance(item.get("with"), int) else -1, "at": len(articles)})
     if not articles or len(seen) < 0.85 * n:
         raise ArrangeError("Gemini's arrangement left out too much of the page.")
     left = [i for i in range(n) if i not in seen]          # anything not placed is read with the page's head, never lost
@@ -215,12 +258,15 @@ def arrange(lines, numbers, layout):
     """The page in layout.split's shape, from Gemini's line numbers. `lines` are layout.cleaned lines."""
     # The running head (newspaper name, date line, page number, section label) is not read aloud (9 Dec 2026, the
     # user's request). Lines Gemini left unplaced are still read, so no words are lost.
+    numbers["articles"] = with_boxes(numbers["articles"], lambda a, b: b["at"] == a.get("with"))
     found = layout.from_numbers(lines, {"header": numbers["left"],
                                         "articles": [{"headline": a["headline"], "body": a["body"]} for a in numbers["articles"]]})
     for art, a in zip(found["articles"], numbers["articles"]):
         art["columns"] = _columns_of(lines, a["body"])
         art["front"] = 0
-        if not art["title"]:
+        if a.get("box"):
+            art["title"] = BOX_MARK + a["kind"] + BOX_MARK + (art["title"] or "")
+        elif not art["title"]:
             art["title"] = (art["paras"][0][:60] + "…") if art["paras"] else "Article"
     return found
 
@@ -267,7 +313,7 @@ READ_SYSTEM = """You are the eyes of a reading tool for a listener in India with
 
 Return one JSON object:
   "header": the page's running head and furniture, as short strings: the masthead or newspaper's name, the date line, edition, page number and section label at the top or foot of the page. These are NOT read aloud and must not appear in any article. May be empty
-  "articles": [{"headline": the headline as printed, on one line, "paras": [the article's paragraphs in reading order]}]
+  "articles": [{"headline": the headline as printed, on one line, "paras": [the article's paragraphs in reading order], "kind": "article", "box", "highlights" or "quote" (see below), "with": for a box, the headline of the article it goes with, else ""}]
 
 Copying rules (most important):
 - Copy the words exactly as printed: the same spelling, names, numbers, dates, currency signs (₹, $, Rs) and punctuation. Do not correct, modernise, translate, summarise, shorten or add anything.
@@ -281,15 +327,16 @@ What to include:
 - The standfirst (the sentence or two under the headline) and the byline are the first paragraphs of the article's "paras".
 - Body text runs down one column, then continues at the top of the next column of the same article.
 - A box or panel of several short items under one label (for example "NEW ON SHELVES", "IN BRIEF", a recipe's ingredients and method) is ONE article: the label is its headline, its items are its paragraphs, in order.
-- A table or "key numbers" box beside an article: put it as its own article, each row as one paragraph.
+- A box that goes with one article (a data or "key numbers" box, a table, a highlights list, a short side piece or note, a quotation set apart that is NOT repeated in the article's text), usually on a tint, in a frame, or in another typeface or colour: its own entry right after that article, each row or item one paragraph, with "kind" "box" ("highlights" for a list of key points, "quote" for such a quotation) and "with" that article's headline. Its label, if any (e.g. "IN NUMBERS"), is its headline; otherwise the headline is "". Every other entry has "kind" "article" and "with" "".
 
 What to leave out of the articles (put the first four in "header"): the masthead and newspaper's name, the date line, page numbers, section labels at the top or foot of the page, advertisements, photo captions and photo credits, pull quotes (large-type quotations that repeat the article's own words), labels on pictures, colour bars and printer's marks."""
 
 READ_SCHEMA = {"type": "OBJECT", "properties": {
     "header": {"type": "ARRAY", "items": {"type": "STRING"}},
     "articles": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {
-        "headline": {"type": "STRING"}, "paras": {"type": "ARRAY", "items": {"type": "STRING"}}},
-        "required": ["headline", "paras"]}}},
+        "headline": {"type": "STRING"}, "paras": {"type": "ARRAY", "items": {"type": "STRING"}},
+        "kind": {"type": "STRING", "enum": ["article", "box", "highlights", "quote"]}, "with": {"type": "STRING"}},
+        "required": ["headline", "paras", "kind", "with"]}}},
     "required": ["header", "articles"]}
 
 
@@ -363,7 +410,7 @@ def parse_reading(reply):
             continue
         paras = [clean(p) for p in a.get("paras") or [] if clean(p)]
         if paras:
-            articles.append({"headline": clean(a.get("headline")), "paras": paras})
+            articles.append({"headline": clean(a.get("headline")), "paras": paras, "kind": _kind(a.get("kind")), "with": clean(a.get("with"))})
     if not articles:
         raise ArrangeError("Gemini found no articles on the page")
     return {"header": [clean(h) for h in data.get("header") or [] if clean(h)], "articles": articles}
@@ -496,8 +543,10 @@ def read_split(reading, lines):
     if words and len(doubts) > max(3, MAX_UNSEEN * words):
         raise ArrangeError("%d of Gemini's words were not on the page as Google read it" % len(doubts))
     confirmed, held = check_figures(reading, seen)
-    arts = [{"title": a["headline"] or ((a["paras"][0][:60] + "…") if a["paras"] else "Article"), "paras": a["paras"],
-             "columns": [], "front": 0} for a in reading["articles"]]
+    ordered = with_boxes(reading["articles"], lambda a, b: _same_words(a.get("with"), b["headline"]))
+    arts = [{"title": (BOX_MARK + a["kind"] + BOX_MARK + a["headline"]) if a.get("box") else
+             a["headline"] or ((a["paras"][0][:60] + "…") if a["paras"] else "Article"), "paras": a["paras"],
+             "columns": [], "front": 0} for a in ordered]
     cut = sum(1 for a in reading["articles"] for p in a["paras"] if p.endswith("(the rest is cut off in the photo)"))
     words_only = [d for d in doubts if not d[0].isdigit()]
     return {"header": [], "articles": arts,                     # the running head is not read aloud (9 Dec 2026)
