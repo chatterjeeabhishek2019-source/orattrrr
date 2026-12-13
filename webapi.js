@@ -61,30 +61,10 @@ async function pdfPages(file) {
   const pages = [], geo = [];
   for (let n = 1; n <= pdf.numPages; n++) {
     const pg = await pdf.getPage(n), vp = pg.getViewport({ scale: 1 });
-    const tc = await pg.getTextContent(), lines = [];
-    for (const it of tc.items) {
-      if (it.str === undefined || !it.transform) continue;
-      const y = it.transform[5], h = it.height || Math.abs(it.transform[3]) || 10;
-      let line = lines.find((l) => Math.abs(l.y - y) < Math.max(2, h * 0.35));
-      if (!line) { line = { y, h, parts: [] }; lines.push(line); }
-      line.h = Math.max(line.h, h);
-      line.parts.push({ x: it.transform[4], s: it.str, w: it.width || 0 });
-    }
-    lines.sort((a, b) => b.y - a.y);
-    const out = [], placed = []; let prev = null;
-    for (const l of lines) {
-      l.parts.sort((a, b) => a.x - b.x);
-      let s = "", end = null;
-      for (const p of l.parts) { if (end !== null && p.x - end > l.h * 0.25 && !s.endsWith(" ") && !p.s.startsWith(" ")) s += " "; s += p.s; end = p.x + p.w; }
-      s = s.trim(); if (!s) continue;
-      if (prev && prev.y - l.y > prev.h * 1.9) out.push("");
-      out.push(s); prev = l;
-      // its place on the page, from the top, in points: books.py leaves out running heads and finds chapter headings
-      const x0 = l.parts[0].x, x1 = Math.max(...l.parts.map((p) => p.x + p.w));
-      placed.push({ t: s, x: Math.round(x0 - vp.viewBox[0]), y: Math.round(vp.viewBox[3] - l.y - l.h), w: Math.round(x1 - x0), h: +l.h.toFixed(1) });
-    }
+    const tc = await pg.getTextContent();
+    const { out, placed, cols } = readingOrder(tc.items, vp);
     pages.push(out.join("\n"));
-    geo.push({ w: Math.round(vp.width), h: Math.round(vp.height), lines: placed });
+    geo.push({ w: Math.round(vp.width), h: Math.round(vp.height), lines: placed, cols });
     pg.cleanup();
   }
   // A scanned PDF has pictures of pages, not text: each chosen page is drawn here and read by Google Vision.
@@ -111,6 +91,101 @@ async function pdfPages(file) {
   pdf.destroy();
   if (scanned) return { scanned: true, geo: scanned.geo, outline: outline.filter((o) => o.page >= scanned.from && o.page <= scanned.to), from: scanned.from };
   return { pages, geo, outline };
+}
+// ------------------------------------------------------------------ a PDF page in reading order (13 Dec 2026)
+// The lines used to be made straight across the page, so on a newspaper or magazine page the first line of every
+// column was joined into one line, then the second, and so on. Now the page is first cut at its white gutters and gaps
+// (columns side by side, and bands one above another, such as a headline across several columns), and each column is
+// read from top to bottom before the next. Lines printed in the top or foot margin (running heads, page numbers) come
+// first and last, as books.py expects.
+function readingOrder(items, vp) {
+  const W = vp.width, H = vp.height, segs = [];
+  for (const it of items) {
+    if (!it.str || !it.str.trim() || !it.transform) continue;
+    const [a, b] = it.transform;
+    if (Math.abs(b) > Math.abs(a) * 0.5) continue;                  // turned text in a margin
+    const h = it.height || Math.abs(it.transform[3]) || 10;
+    const x0 = it.transform[4] - vp.viewBox[0], y0 = vp.viewBox[3] - it.transform[5] - h;
+    segs.push({ x0, x1: x0 + (it.width || 0), y0, y1: y0 + h, h, parts: [{ x: x0, w: it.width || 0, s: it.str }] });
+  }
+  // the words of one line of one column become one piece; a gutter keeps two columns apart
+  segs.sort((p, q) => p.y0 - q.y0 || p.x0 - q.x0);
+  const rows = [];
+  for (const g of segs) {
+    let row = rows.find((r) => Math.abs(r.y0 - g.y0) < Math.max(2, Math.min(r.h, g.h) * 0.35) && Math.abs(r.h - g.h) < Math.max(r.h, g.h) * 0.4);
+    if (!row) { row = { y0: g.y0, h: g.h, list: [] }; rows.push(row); }
+    row.list.push(g);
+  }
+  const pieces = [];
+  for (const r of rows) {
+    r.list.sort((p, q) => p.x0 - q.x0);
+    let cur = null;
+    for (const g of r.list) {
+      if (cur && g.x0 - cur.x1 < Math.max(cur.h, g.h) * 0.45) {
+        cur.x1 = Math.max(cur.x1, g.x1); cur.y0 = Math.min(cur.y0, g.y0); cur.y1 = Math.max(cur.y1, g.y1); cur.h = Math.max(cur.h, g.h); cur.parts.push(...g.parts);
+      } else { cur = Object.assign({}, g, { parts: g.parts.slice() }); pieces.push(cur); }
+    }
+  }
+  const margin = (p) => (p.y1 < H * 0.07 || p.y0 > H * 0.93) && p.x1 - p.x0 < W * 0.5;
+  const top = pieces.filter((p) => margin(p) && p.y1 < H * 0.07), foot = pieces.filter((p) => margin(p) && p.y0 > H * 0.93);
+  const leaves = [];
+  const cut = (list, depth) => {
+    if (list.length < 2 || depth > 60) { if (list.length) leaves.push(list); return; }
+    const hs = list.map((p) => p.h).sort((x, y) => x - y), med = hs[hs.length >> 1];
+    const split = (lo, hi, gap, widestOnly) => {
+      const sorted = list.slice().sort((p, q) => lo(p) - lo(q)), groups = [];
+      let cur = [sorted[0]], end = hi(sorted[0]), best = 0, at = -1;
+      sorted.slice(1).forEach((p, k) => {
+        const g = lo(p) - end;
+        if (g > gap) { if (widestOnly) { if (g > best) { best = g; at = k + 1; } } else { groups.push(cur); cur = []; } }
+        cur.push(p);
+        end = Math.max(end, hi(p));
+      });
+      if (widestOnly) return at > 0 ? [sorted.slice(0, at), sorted.slice(at)] : [list];
+      groups.push(cur);
+      return groups;
+    };
+    // First a clear gap right across (a headline above its columns, one story above another), then the gutters
+    // between columns, then the widest narrower gap right across (a headline set close above its columns).
+    let groups = split((p) => p.y0, (p) => p.y1, med * 1.0);
+    if (groups.length < 2) groups = split((p) => p.x0, (p) => p.x1, med * 0.7);
+    if (groups.length < 2) groups = split((p) => p.y0, (p) => p.y1, med * 0.35, true);
+    if (groups.length < 2) { leaves.push(list); return; }
+    groups.forEach((g) => cut(g, depth + 1));
+  };
+  if (top.length) leaves.push(top);
+  cut(pieces.filter((p) => !margin(p)), 0);
+  if (foot.length) leaves.push(foot);
+  // how many columns stand side by side somewhere on the page (books.py: a page of several articles)
+  let cols = 1;
+  for (let k = 1; k < 20; k++) {
+    const y = H * k / 20;
+    cols = Math.max(cols, leaves.filter((l) => l.length > 2 && l.some((p) => p.y0 <= y) && l.some((p) => p.y1 >= y)).length);
+  }
+  const out = [], placed = [];
+  leaves.forEach((leaf, r) => {
+    leaf.sort((p, q) => p.y0 - q.y0 || p.x0 - q.x0);
+    const lines = [];
+    for (const p of leaf) {
+      const l = lines.find((x) => Math.abs(x.y0 - p.y0) < Math.max(2, Math.min(x.h, p.h) * 0.35) && p.x0 - x.x1 < Math.max(x.h, p.h) * 2);
+      if (l) { l.parts.push(...p.parts); l.x0 = Math.min(l.x0, p.x0); l.x1 = Math.max(l.x1, p.x1); l.h = Math.max(l.h, p.h); }
+      else lines.push({ y0: p.y0, h: p.h, x0: p.x0, x1: p.x1, parts: p.parts.slice() });
+    }
+    let prev = null;
+    if (out.length && out[out.length - 1] !== "") out.push("");
+    for (const l of lines) {
+      l.parts.sort((a, b) => a.x - b.x);
+      let s = "", end = null;
+      for (const q of l.parts) { if (end !== null && q.x - end > l.h * 0.25 && !s.endsWith(" ") && !q.s.startsWith(" ")) s += " "; s += q.s; end = q.x + q.w; }
+      s = s.trim(); if (!s) continue;
+      if (prev && l.y0 - (prev.y0 + prev.h) > prev.h * 0.9) out.push("");
+      out.push(s); prev = l;
+      // its place on the page, from the top, in points, and its column (r): books.py leaves out running heads,
+      // finds chapter headings and, on a page of several articles, the headlines
+      placed.push({ t: s, x: Math.round(l.x0), y: Math.round(l.y0), w: Math.round(l.x1 - l.x0), h: +l.h.toFixed(1), r });
+    }
+  });
+  return { out, placed, cols };
 }
 async function scanPages(pdf) {
   const n = pdf.numPages;

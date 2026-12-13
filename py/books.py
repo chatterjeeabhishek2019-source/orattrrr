@@ -46,8 +46,11 @@ def strip_furniture(pages):
     body = statistics.median(heights) if heights else 10
     zones = []
     for p in pages:
-        lines = sorted((l for l in p["lines"] if l["t"].strip()), key=lambda l: l["y"])
-        p["lines"] = lines
+        # Lines that come with their column (r, from the PDF reader) are already in reading order, column by column:
+        # kept so (13 Dec 2026). Others (scans) are put top to bottom.
+        kept = [l for l in p["lines"] if l["t"].strip()]
+        p["lines"] = kept if kept and all("r" in l for l in kept) else sorted(kept, key=lambda l: l["y"])
+        lines = sorted(p["lines"], key=lambda l: l["y"])
         H = p.get("h") or 1
         # the first line (and a second only when it sits close under it, as a two-line head does); the same at the foot
         top = [l for l in lines[:1] if l["y"] < H * 0.16]
@@ -92,7 +95,14 @@ def _blocks_from_pages(pages, first=1):
         wide = [l for l in lines if l["w"] > (p.get("w") or 1) * 0.35] or lines
         left = min(l["x"] for l in wide)
         right = max(l["x"] + l["w"] for l in wide)
+        edges = {}                                 # a page in columns (13 Dec 2026): each column's own left and right
+        for l in lines:
+            if "r" in l:
+                e = edges.setdefault(l["r"], [l["x"], l["x"] + l["w"]])
+                e[0], e[1] = min(e[0], l["x"]), max(e[1], l["x"] + l["w"])
         for i, l in enumerate(lines):
+            if l.get("r") in edges and (p.get("cols") or 1) > 1:
+                left, right = edges[l["r"]]
             t = l["t"].strip()
             big = l["h"] >= body * 1.3
             new = cur is None
@@ -239,6 +249,9 @@ def book_document(title, pages, outline=None, ocr=False, first=1):
     if not blocks:
         raise extract.LoadError("No print could be read on these pages." if ocr else "This PDF has no text in it.")
     starts = _outline_starts(blocks, outline or [], len(pages)) or _heading_starts(blocks)
+    paper = not starts and any((p.get("cols") or 1) >= 3 for p in pages)
+    if paper:
+        starts = _headline_starts(blocks)
     items, arts = chapters([(b["page"], b["t"]) for b in blocks], starts, ocr)
     notes = []
     if ocr:
@@ -247,7 +260,11 @@ def book_document(title, pages, outline=None, ocr=False, first=1):
     if removed:
         notes.append("Page numbers and the titles printed at the top or foot of each page are left out "
                      "(%d line%s)." % (removed, "" if removed == 1 else "s"))
-    if arts:
+    if arts and paper:
+        notes.append("This looks like a newspaper or magazine page: it was read column by column and split into %d "
+                     "article%s at the headlines. Tick the ones you want, then press Read selected."
+                     % (len([a for a in arts if a["title"] != OPENING]), "" if len(arts) == 1 else "s"))
+    elif arts:
         notes.append("Split into %d chapter%s%s. Tick the ones you want, then press Read selected."
                      % (len([a for a in arts if a["title"] != OPENING]), "" if len(arts) == 1 else "s",
                         " from the book's own contents" if outline and _outline_starts(blocks, outline, len(pages)) else ""))
@@ -256,8 +273,18 @@ def book_document(title, pages, outline=None, ocr=False, first=1):
     doc = extract.build(title, "file", items, notes)
     if arts:
         doc["articles"] = arts
-        doc["book"] = True
+        doc["book"] = not paper
     return doc
+
+
+def _headline_starts(blocks):
+    """A page of several articles (a newspaper or magazine PDF): each headline, in type well above the body's,
+    opens an article. A kicker or strap set big just under it joins its title."""
+    heights = sorted(b["h"] for b in blocks if not b["big"]) or [10]
+    body = heights[len(heights) // 2]
+    starts = [i for i, b in enumerate(blocks) if b["big"] and b["h"] >= body * 1.6 and 3 <= len(b["t"]) <= 160
+              and not (i and blocks[i - 1]["big"] and blocks[i - 1]["h"] >= b["h"] * 0.9)]
+    return _titled(blocks, starts) if len(starts) >= 2 else []
 
 
 # ------------------------------------------------------------------ text already in paragraphs (Word, plain text)

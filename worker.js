@@ -60,6 +60,56 @@ function answer(msg) {
   }
 }
 
+// ------------------------------------------------------------------ jobs, and asking Gemini side by side (13 Dec 2026)
+// The engine works out the requests a translation job will make (core.deferred_requests); they are sent here, at most
+// four at a time, while the worker stays free to answer the page (a voice clip can be made meanwhile). The job then runs
+// and finds every answer already there. A model that is busy or out of its free allowance passes to the next.
+const GEMINI = "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent";
+async function askOne(r, key) {
+  if (core.TEST_VOICE) {                          // test mode: a made-up answer after about 3 seconds, nothing sent
+    await new Promise((res) => setTimeout(res, 3000));
+    return { key: r.key, status: 200, text: core.stand_in_answer(r.body), model: "test", spent: [] };
+  }
+  const spent = [];
+  let status = 0, text = "", model = "";
+  for (model of r.models) {
+    const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 90000);
+    try {
+      const reply = await fetch(GEMINI.replace("%s", model), { method: "POST", signal: stop.signal,
+        headers: { "Content-Type": "application/json; charset=utf-8", "x-goog-api-key": key }, body: r.body });
+      status = reply.status; text = await reply.text();
+    } catch (e) { status = 0; }
+    clearTimeout(timer);
+    if (status === 429) spent.push(model);
+    if (status === 200 || ![0, 404, 429, 500, 503].includes(status)) break;
+  }
+  return { key: r.key, status, text, model, spent };
+}
+async function askAll(list) {
+  const key = core.gemini_key(), out = [];
+  let next = 0;
+  const lane = async () => { while (next < list.length) { const r = list[next++]; out.push(await askOne(r, key)); } };
+  await Promise.all([lane(), lane(), lane(), lane()]);
+  return out;
+}
+let draining = false;
+async function runJobs() {
+  if (draining) return;                           // already running: it picks up any job added meanwhile
+  draining = true;
+  try {
+    while (core.has_deferred()) {
+      for (let round = 0; round < 3; round++) {
+        let list = [];
+        try { list = JSON.parse(core.deferred_requests()); } catch (e) {}
+        if (!list.length) break;
+        core.supply(JSON.stringify(await askAll(list)));
+      }
+      core.run_one_deferred();
+    }
+    lastState = core.snapshot(); self.postMessage({ type: "jobs-done", state: lastState }); sync(false);
+  } finally { draining = false; }
+}
+
 self.onmessage = async (e) => {
   const msg = e.data;
   if (msg.type === "init") {
@@ -70,7 +120,7 @@ self.onmessage = async (e) => {
   try {
     await ready; if (needsKit(msg)) await photoKit(); answer(msg);
     // a translation or proofreading started by that call runs now; the page is told how it goes meanwhile
-    if (core.has_deferred()) { core.run_deferred(); lastState = core.snapshot(); self.postMessage({ type: "jobs-done", state: lastState }); sync(false); }
+    if (core.has_deferred()) await runJobs();
   }
   catch (err) {
     const body = new TextEncoder().encode(JSON.stringify({ error: "The reading engine had a problem: " + String((err && err.message) || err).slice(-300) })).buffer;

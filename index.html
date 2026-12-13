@@ -1213,7 +1213,7 @@ function interludePlay(src, mine, after) {      // resolves true when the readin
   return new Promise((resolve) => {
     const done = () => resolve(mine === token && playing);
     interlude = done; playerUnit = -1;
-    player.src = src; player.playbackRate = 1;
+    player.loop = false; player.src = src; player.playbackRate = 1;
     player.play().then(after || null).catch(() => { if (interlude === done) { interlude = null; done(); } });
   });
 }
@@ -2130,7 +2130,7 @@ function heldSentences() {
   return [...out];
 }
 const titleSentences = () => [doc.title].concat((doc.articles || []).map((a) => a.title)).map(clean).filter((s) => s.trim());
-const trReady = () => !narrate() || !!(tr && tr.lang === narrate() && tr.privacy === privacy && tr.state === "done" && !tr.failed);
+let trReady = () => !narrate() || !!(tr && tr.lang === narrate() && tr.privacy === privacy && tr.state === "done" && !tr.failed);
 function whyNotReady() {
   if (tr && tr.state === "working") return "Still translating into " + langName() + ". Reading starts once every sentence is done.";
   if (tr && tr.state === "waiting") return "Translating starts when the proofreading is done.";
@@ -2718,12 +2718,12 @@ async function playCurrent() {
   const mine = ++token;
   if (qpos < 0 || qpos >= queue.length) return finish();
   playing = true; setIcon("pause"); mark();
-  say("Preparing…");
+  say("Preparing…"); webWait();
   try {
     if (music.on) await loadCues();                 // the sound design also sets the voice's pace
     const url = await fetchAudio(queue[qpos]);
     if (mine !== token || !playing) return;        // paused or moved on while preparing
-    for (const ahead of [1, 2, 3, 4]) if (qpos + ahead < queue.length) fetchAudio(queue[qpos + ahead]).catch(() => {});
+    webAhead();
     if (sigAllowed && !headlinesMode && isArticleStart(qpos)) {          // the signature opens the article
       sigAllowed = false; say("");
       if (!(await sigPlay("open", mine)) || mine !== token || !playing) return;
@@ -2733,7 +2733,7 @@ async function playCurrent() {
     if (mine !== token || !playing) return;
     const want = pendingSeek, frac = pendingFrac; pendingSeek = 0; pendingFrac = 0;
     sigFade();                                     // the reading never starts over the signature (normally already silent)
-    interlude = null; player.src = url; playerUnit = queue[qpos]; applyRate(); litK = -1;
+    interlude = null; webWoke(); player.src = url; playerUnit = queue[qpos]; applyRate(); litK = -1;
     if (want) player.currentTime = want;
     await player.play();
     if (want && Math.abs(player.currentTime - want) > 0.3) player.currentTime = want;
@@ -2749,6 +2749,7 @@ async function playCurrent() {
       stop(); tr.store.clear(); showLanguage();
       return say("Part of this changed since it was translated, so it is being translated again. Press play when it is ready.", true);
     }
+    webWoke(); if (webLater(e, mine)) return;
     playing = false; setIcon("play"); say(e.message, true);
   }
 }
@@ -3715,5 +3716,6 @@ refreshState(true);
 <script src="webui.js"></script>
 <script src="webbooks.js"></script>
 <script src="webplayer.js"></script>
+<script src="webflow.js"></script>
 </body>
 </html>

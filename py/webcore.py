@@ -283,6 +283,195 @@ def _fetch_through_reader(request, timeout=45):
 
 extract.urllib = types.SimpleNamespace(error=_urlerror, request=types.SimpleNamespace(Request=_urlrequest.Request, urlopen=_fetch_through_reader))
 
+
+# ------------------------------------------------------------------ a web article without its pictures' captions (13 Dec 2026)
+# The Mac's link reader leaves out <figure> and <figcaption>, but most news sites put a picture's caption and credit in
+# an ordinary <div class="caption"> or <p class="image-credit">, and their "Also read" boxes, related links and share
+# bars in classed <div>s too, so all of these were read aloud. It also dropped every short line without a full stop,
+# which threw away the subheadings. This reader skips an element by what its class, id or role says it is, skips lists
+# and paragraphs that are mostly links, keeps the subheadings (h2-h4), and keeps to the article's body when the page
+# marks one (itemprop="articleBody", class "article-body", "story-content"...).
+from html.parser import HTMLParser as _HTMLParser
+
+_SKIP_TAGS = {"script", "style", "nav", "header", "footer", "aside", "form", "noscript", "svg", "button", "figure",
+              "figcaption", "picture", "video", "audio", "iframe", "select", "template", "table", "sup", "dialog", "menu"}
+_SKIP_PARTS = {"caption", "captions", "figcaption", "credit", "credits", "photo", "photos", "image", "images", "img", "picture",
+               "figure", "gallery", "slideshow", "carousel", "video", "embed", "related", "recommended", "recommendation",
+               "recommendations", "promo", "newsletter", "subscribe", "subscription", "signup", "share", "sharing", "social",
+               "advert", "advertisement", "ad", "ads", "adslot", "sponsored", "sponsor", "outbrain", "taboola", "comments",
+               "comment", "breadcrumb", "breadcrumbs", "trending", "popular", "sidebar", "widget", "cookie", "consent",
+               "paywall", "disclaimer", "alsoread", "readmore", "readalso", "tags", "toolbar", "byline-image", "author-bio",
+               "authorbio", "bio", "references", "reflist", "footnotes", "citation", "mw-references-wrap", "navbox", "sr-only", "visually-hidden", "screen-reader-text", "print-only", "nav", "menu"}
+_BODY_PARTS = {"articlebody", "article-body", "articlecontent", "article-content", "story-body", "storybody", "story-content",
+               "storycontent", "entry-content", "post-content", "post-body", "content-body", "article__body", "article-text",
+               "story-details", "story_details", "full-details", "artText", "arttext"}
+_BLOCK_TAGS = {"p", "h1", "h2", "h3", "h4", "h5", "li", "blockquote", "dd"}
+_VOID_TAGS = {"br", "img", "hr", "input", "meta", "link", "source", "wbr", "area", "base", "col", "embed", "param", "track"}
+_JUNK_HEAD = re.compile(r"^(related|more (from|on|stories|news)|read (more|also|next)|also read|recommended|trending|popular|"
+                        r"share|comments?|follow us|newsletter|subscribe|advertisement|you may also like|top stories|latest( news)?|"
+                        r"most (read|popular)|watch|listen|in pictures|photos?|videos?|tags?|topics?)\b", re.I)
+_END_HEAD = re.compile(r"^(references|notes( and references)?|footnotes|see also|external links|further reading|bibliography|"
+                       r"sources|citations|works cited)$", re.I)        # the article is over: back matter follows
+_JUNK_LINE = re.compile(r"^\W*(also read|read also|read more|read:|also see|see also|advertisement|subscribe|click here|"
+                        r"follow us|sign up|download the app|watch:|listen:|story continues below|continue reading)", re.I)
+_CREDIT_LINE = re.compile(r"^\W*(photo|image|picture|pic|file photo|representational( image)?|credit|courtesy|illustration)s?\b"
+                          r"[^.]{0,80}([:|/]|\bby\b|\(|$)|\((photo|image|pic|credit)s?\s*:[^)]*\)\s*$|\b(getty images|reuters photo|"
+                          r"pti photo|ani photo|afp photo|ians photo|shutterstock)\W*$", re.I)
+
+
+def _class_parts(value):
+    """The words of an element's class or id ("image-caption", "relatedStories" -> image, caption, related, stories).
+    A long token of many words ("vector-feature-main-menu-pinned-disabled") is a setting of the page, not what the
+    element is, so it counts only as a whole."""
+    parts = set()
+    for token in re.split(r"\s+", value or ""):
+        token = token.strip()
+        if not token:
+            continue
+        parts.add(token.lower())
+        bits = [b for b in re.split(r"[-_:]+|(?<=[a-z])(?=[A-Z])", token) if b]
+        if len(bits) <= 3:
+            parts.update(b.lower() for b in bits)
+    return parts
+
+
+class _WebArticle(_HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.stack = []                            # (tag, skips, article, body) for each open element
+        self.skip = self.article = self.body = 0
+        self.cur, self.links, self.kind = None, 0, "p"
+        self.blocks = []                           # {"t", "kind", "article", "body", "links"}
+        self.title, self.in_title, self.in_a, self.meta_title = "", False, 0, ""
+
+    def handle_starttag(self, tag, attrs):
+        a = dict((k, v or "") for k, v in attrs)
+        if tag == "meta" and a.get("property") in ("og:title", "twitter:title") and not self.meta_title:
+            self.meta_title = a.get("content", "")
+        if tag in _VOID_TAGS:
+            if tag == "br" and self.cur is not None:
+                self.cur.append(" ")
+            return
+        if tag == "title":
+            self.in_title = True
+        parts = _class_parts(a.get("class")) | _class_parts(a.get("id"))
+        role = a.get("role", "").lower()
+        page = tag in ("html", "body", "main", "article")
+        own_head = tag == "header" and self.article > 0          # an article's own header: its headline and standfirst
+        skips = ((tag in _SKIP_TAGS and not own_head) or (bool(parts & _SKIP_PARTS) and not page) or role in ("navigation", "complementary", "banner", "contentinfo", "dialog")
+                 or a.get("aria-hidden") == "true" or "hidden" in a or a.get("itemprop") in ("caption", "associatedMedia", "image"))
+        art = tag in ("article", "main") or role == "main"
+        body = a.get("itemprop") == "articleBody" or bool(parts & {p.lower() for p in _BODY_PARTS})
+        if tag in _BLOCK_TAGS and not self.skip and not skips:
+            self._flush()
+            self.cur, self.links, self.kind = [], 0, ("h" if tag in ("h2", "h3", "h4", "h5") else "h1" if tag == "h1" else "p")
+        if tag == "a":
+            self.in_a += 1
+        self.stack.append((tag, skips, art, body))
+        self.skip += skips
+        self.article += art
+        self.body += body
+
+    def handle_endtag(self, tag):
+        if tag == "title":
+            self.in_title = False
+        if tag in _VOID_TAGS or not any(t == tag for t, *_ in self.stack):
+            return
+        while self.stack:
+            t, skips, art, body = self.stack.pop()
+            if t in _BLOCK_TAGS and not self.skip:
+                self._flush()
+            self.skip -= skips
+            self.article -= art
+            self.body -= body
+            if t == "a":
+                self.in_a = max(0, self.in_a - 1)
+            if t == tag:
+                break
+
+    def handle_data(self, data):
+        if self.in_title:
+            self.title += data
+        elif self.cur is not None and not self.skip:
+            self.cur.append(data)
+            if self.in_a:
+                self.links += len(data.strip())
+
+    def _flush(self):
+        if self.cur is not None:
+            text = re.sub(r"\s+", " ", "".join(self.cur)).strip()
+            if text:
+                self.blocks.append({"t": text, "kind": self.kind, "article": self.article > 0, "body": self.body > 0,
+                                    "links": self.links / max(1, len(text))})
+        self.cur = None
+
+
+def web_article(html, url=""):
+    """(title, paragraphs) of the article in a page's HTML."""
+    parser = _WebArticle()
+    parser.feed(html)
+    parser._flush()
+    blocks = parser.blocks
+    for scope in ("body", "article"):              # the narrowest part of the page that holds the article
+        inside = [b for b in blocks if b[scope] or (scope == "body" and b["kind"] == "h1")]
+        if sum(len(b["t"]) for b in inside if b["kind"] == "p") > 500:
+            blocks = inside
+            break
+    h1 = next((b["t"] for b in blocks if b["kind"] == "h1"), "")
+    title = re.sub(r"\s+", " ", h1 or parser.meta_title or parser.title).strip()
+    if not h1:                                     # "Headline | The Site" -> "Headline"
+        title = re.sub(r"\s+[|–—-]\s+[^|–—-]{2,40}$", "", title)
+    out = []
+    for n, b in enumerate(blocks):
+        t = b["t"]
+        if b["links"] > 0.6 and len(t) < 300:      # a related link, a list of links
+            continue
+        if _JUNK_LINE.match(t) or (len(t) < 160 and _CREDIT_LINE.search(t)):
+            continue
+        if b["kind"] in ("h", "h1"):
+            if _END_HEAD.match(t.strip(" :")):
+                break
+            if b["kind"] == "h1" and (not out or _same(t, title)):
+                continue                           # the headline is the document's title, not read twice
+            if len(t) > 160 or _JUNK_HEAD.match(t):
+                continue
+            later = [x for x in blocks[n + 1:n + 4] if x["kind"] == "p" and (len(x["t"]) > 60 or re.search(r"[.!?।:]$", x["t"]))]
+            if later:                              # a subheading is kept only when text follows it
+                out.append(t.rstrip(":"))
+            continue
+        if len(t) > 60 or re.search(r"[.!?।:\"”’)]$", t):
+            out.append(t)
+    while out and len(out[-1]) < 70 and not re.search(r"[.!?।]$", out[-1]):
+        out.pop()                                  # a heading left at the end with nothing under it
+    return title or url, out
+
+
+def _same(a, b):
+    n = lambda t: re.sub(r"\W+", "", t).lower()   # noqa: E731
+    return bool(n(a)) and n(a) == n(b)
+
+
+def _load_url(url):
+    url = url.strip()
+    if not re.match(r"^https?://", url, re.I):
+        url = "https://" + url
+    try:
+        page = _fetch_through_reader(_urlrequest.Request(url)).read().decode("utf-8", "replace")
+    except _urlerror.HTTPError as e:
+        raise extract.LoadError("The website refused the request (error %s). Copy the text and paste it instead." % e.code)
+    except extract.LoadError:
+        raise
+    except Exception:
+        raise extract.LoadError("The page could not be reached. Check the link, or paste the text instead.")
+    title, texts = web_article(page, url)
+    if sum(len(t) for t in texts) < 200:
+        return _mac_load_url(url)                 # the Mac's reader, as before
+    return extract.build(title, "web", [(1, False, t) for t in texts])
+
+
+_mac_load_url = extract.load_url
+extract.load_url = _load_url
+
 # ------------------------------------------------------------------ photographed pages
 # Google Cloud Vision stands where macOS's text reader stands on the Mac; vision.py gives its results the same shape, so
 # the Mac's own layout, hold-back and "See the photo" code run on them.
@@ -835,15 +1024,36 @@ def clear_cache():
 AI_WAITS = (15.0, 30.0, 60.0)                          # every model's free limit reached: wait, then try them all again
 
 
+def _text_body(parts, system):
+    body = {"contents": [{"role": "user", "parts": parts}],
+            "generationConfig": {"temperature": 0.2, "thinkingConfig": {"thinkingLevel": "low"}}}
+    if system and _is_tr_system(system) and system not in (brain.BRIEF_SYSTEM, brain.MYTH_SYSTEM):
+        body["generationConfig"]["responseMimeType"] = "application/json"      # a translation: always well-formed
+    if system:
+        body["systemInstruction"] = {"parts": [{"text": system}]}
+    return json.dumps(body, ensure_ascii=False)
+
+
+def _reply_text(text):
+    """The words of a Gemini answer, or None."""
+    try:
+        reply = json.loads(text)
+        return "".join(p.get("text", "") for p in reply["candidates"][0]["content"]["parts"] if not p.get("thought"))
+    except (KeyError, IndexError, TypeError, ValueError):
+        return None
+
+
 def _gemini_text(parts, system, models=None):
+    if len(parts) == 1 and "text" in parts[0]:       # asked for ahead, side by side with the others (see "translating fast")
+        got = _PREFETCH.pop(_ask_key(parts[0]["text"], system), None)
+        if got is not None:
+            return got
+        if TEST_VOICE and _is_tr_system(system):
+            return _stand_in_text(parts[0]["text"], system)
     key = gemini_key()
     if not key:
         raise brain.BrainError("Add your Gemini key in Settings to use this.")
-    body = {"contents": [{"role": "user", "parts": parts}],
-            "generationConfig": {"temperature": 0.2, "thinkingConfig": {"thinkingLevel": "low"}}}
-    if system:
-        body["systemInstruction"] = {"parts": [{"text": system}]}
-    data = json.dumps(body, ensure_ascii=False)
+    data = _text_body(parts, system)
     for attempt in range(len(AI_WAITS) + 1):
         status, text = _post_gemini(data, models=models)
         if status == 200:
@@ -969,6 +1179,144 @@ def run_deferred():
             job.target(*job.args, **job.kwargs)
         except Exception:                          # the job records its own failure
             pass
+
+
+# ------------------------------------------------------------------ translating fast (13 Dec 2026)
+# The Mac sends a translation to Claude in batches, three side by side. A browser worker has no threads, so here every
+# batch used to wait for the one before: a long article took minutes. Now, before a translation job runs, the requests
+# it will make are worked out here exactly as the Mac's code makes them, and the worker sends them to Gemini side by
+# side (worker.js). The Mac's code then runs as before and finds each answer already there; anything it asks that was
+# not worked out ahead (a sentence asked again because its answer was refused) is asked the usual way.
+brain.TR_BATCH = 30                                # fewer, larger requests: Gemini's free tier counts requests
+_PREFETCH = {}                                     # (system, prompt) fingerprint -> Gemini's words
+_mac_start_translation = server.start_translation
+
+
+def _ask_key(prompt, system):
+    return hashlib.sha1(((system or brain.SYSTEM) + "\0" + prompt).encode("utf-8")).hexdigest()
+
+
+def _start_translation(data):
+    job = _mac_start_translation(data)
+    if _DEFERRED:
+        _DEFERRED[-1].plan = {"sentences": [str(t) for t in (data.get("sentences") or [])][:6000],
+                              "mode": data.get("mode"), "privacy": data.get("privacy"), "stage": 0}
+    return job
+
+
+server.start_translation = _start_translation
+
+
+def _tr_units(plan):
+    """The stretches translate_document will ask for, in its order, and those not yet translated."""
+    units = list(dict.fromkeys(p for s in plan["sentences"] for p in server.reading_pieces(s)[0]
+                               if director.language(p) == "en" and server.needs_translation(p, plan["privacy"])))
+    return units, [u for u in units if not brain.translation_for(u, plan["mode"], plan["privacy"])]
+
+
+def _request(prompt, system):
+    return {"key": _ask_key(prompt, system), "body": _text_body([{"text": prompt}], system),
+            "models": arrange.model_order(arrange.MODELS, _spent, server.time.time())}
+
+
+def deferred_requests():
+    """JSON list of the Gemini requests the next job will make that can be asked now, side by side; [] for none."""
+    if not _DEFERRED or not getattr(_DEFERRED[0], "plan", None) or not (gemini_key() or TEST_VOICE):
+        return "[]"
+    plan, out = _DEFERRED[0].plan, []
+    try:
+        units, todo = _tr_units(plan)
+        mode, privacy = plan["mode"], plan["privacy"]
+        if not todo or mode not in brain.TR_LANGS:
+            plan["stage"] = 9
+        elif plan["stage"] == 0:                   # the brief and the religious names (translate_document's first step)
+            text = "\n".join(brain.tr_template(u, privacy)[0] for u in units)[:14000]
+            if text.strip():
+                out.append(_request(text, brain.BRIEF_SYSTEM))
+                plan["brief_key"] = out[-1]["key"]
+                if mode in brain.MASKED_MODES and privacy == "cloud":
+                    out.append(_request(text, brain.MYTH_SYSTEM))
+            plan["stage"] = 1
+        elif plan["stage"] == 1:                   # every batch, as brain.translate makes them
+            plan["stage"] = 9
+            brief = _PREFETCH.get(plan.get("brief_key"))
+            if brief is None:
+                return "[]"
+            brief = brief.strip()[:1200]
+            near = {u: (units[i - 1] if i else "", units[i + 1] if i + 1 < len(units) else "") for i, u in enumerate(units)}
+            made = {u: brain.tr_template(u, privacy) for u in dict.fromkeys(units)}
+            wording = lambda u: brain.tr_template(u, privacy)[0] if u else ""   # noqa: E731
+            system = brain._tr_system(mode)
+            for start in range(0, len(todo), brain.TR_BATCH):
+                entries = []
+                for i, u in enumerate(todo[start:start + brain.TR_BATCH]):
+                    e = {"i": i, "text": made[u][0], "tokens": made[u][1]}
+                    if u in near:
+                        e["before"], e["after"] = wording(near[u][0]), wording(near[u][1])
+                    entries.append(e)
+                out.append(_request(json.dumps({"brief": brief, "sentences": entries}, ensure_ascii=False), system))
+    except Exception:                              # nothing is lost: the job asks the usual way
+        plan["stage"] = 9
+        return "[]"
+    if out:
+        _emit("translate", "Reading the whole piece first…" if plan["stage"] == 1 else
+              "Translating %d sentences, several parts at once…" % len(todo), 0, len(units))
+    return json.dumps(out, ensure_ascii=False)
+
+
+def supply(replies_json):
+    """The answers worker.js got for deferred_requests(): kept for the job to find."""
+    for r in json.loads(replies_json or "[]"):
+        if r.get("model"):
+            _post_gemini.model = r["model"]
+        for m in r.get("spent") or []:
+            _spent[m] = server.time.time()
+        if r.get("status") == 200:
+            text = _reply_text(r.get("text") or "")
+            if text is not None:
+                _PREFETCH[r["key"]] = text
+
+
+def stand_in_answer(body_json):
+    """Test mode only (worker.js): Gemini's answer to one request, made up here. Nothing is sent anywhere."""
+    body = json.loads(body_json)
+    prompt = body["contents"][0]["parts"][0]["text"]
+    system = ((body.get("systemInstruction") or {}).get("parts") or [{}])[0].get("text")
+    text = _stand_in_text(prompt, system, wait=False)
+    return json.dumps({"candidates": [{"content": {"parts": [{"text": text}]}}]}, ensure_ascii=False)
+
+
+def _is_tr_system(system):
+    return system in (brain.BRIEF_SYSTEM, brain.MYTH_SYSTEM) or any(system == brain._tr_system(m) for m in brain.TR_LANGS)
+
+
+def _stand_in_text(prompt, system, wait=True):
+    """Test mode only: a made-up Gemini answer (a brief, no religious names, or every word written as "शब्द"), taking
+    about 3 seconds like a real one, so the speed of asking side by side can be seen. Nothing is sent anywhere."""
+    if wait:
+        server.time.sleep(3)
+    LOG.append({"stand_in_text": (system or "")[:40]})
+    if system == brain.BRIEF_SYSTEM:
+        return "A test brief: a short article."
+    if system == brain.MYTH_SYSTEM:
+        return "{}"
+    try:
+        got = json.loads(prompt)["sentences"]
+    except (ValueError, KeyError, TypeError):
+        return "परीक्षण उत्तर।"
+    out = [{"i": e["i"], "text": re.sub(r"(?<![{X\d])[A-Za-z]+(?![}\d])", "शब्द", e["text"])} for e in got]
+    return json.dumps(out, ensure_ascii=False)
+
+
+def run_one_deferred():
+    """Run the next job only (worker.js asks ahead for each job before it runs)."""
+    if _DEFERRED:
+        job = _DEFERRED.pop(0)
+        try:
+            job.target(*job.args, **job.kwargs)
+        except Exception:                          # the job records its own failure
+            pass
+    _PREFETCH.clear()
 
 
 _mac_translate_document = server.translate_document
