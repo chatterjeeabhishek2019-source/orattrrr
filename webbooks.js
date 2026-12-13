@@ -563,4 +563,6 @@ async function makeFiles(groups) {
   }
   if (saving === mine) { paintSaving(); if (!saveSheet.classList.contains("open")) say(mine.message, mine.failed); }
 }
+// for webmore.js (13 Dec 2026 b): listening with no signal uses the document's key, the ticks and the bookshelf
+window.WEBBOOKS = { key: () => key, chosenUnits, sheetBox, onShelf: () => onShelf, shelfAdd: () => shelfAdd() };
 })();

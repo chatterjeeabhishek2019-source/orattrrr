@@ -62,7 +62,11 @@ async function pdfPages(file) {
   for (let n = 1; n <= pdf.numPages; n++) {
     const pg = await pdf.getPage(n), vp = pg.getViewport({ scale: 1 });
     const tc = await pg.getTextContent();
-    const { out, placed, cols } = readingOrder(tc.items, vp);
+    let { out, placed, cols } = readingOrder(tc.items, vp);
+    if (cols >= 2) {                                  // a page of columns: its photo captions are left out (13 Dec 2026 b)
+      const pics = await pictureBoxes(pg, vp).catch(() => []);
+      if (pics.length) ({ out, placed, cols } = readingOrder(tc.items, vp, pics));
+    }
     pages.push(out.join("\n"));
     geo.push({ w: Math.round(vp.width), h: Math.round(vp.height), lines: placed, cols });
     pg.cleanup();
@@ -98,7 +102,7 @@ async function pdfPages(file) {
 // (columns side by side, and bands one above another, such as a headline across several columns), and each column is
 // read from top to bottom before the next. Lines printed in the top or foot margin (running heads, page numbers) come
 // first and last, as books.py expects.
-function readingOrder(items, vp) {
+function readingOrder(items, vp, pics) {
   const W = vp.width, H = vp.height, segs = [];
   for (const it of items) {
     if (!it.str || !it.str.trim() || !it.transform) continue;
@@ -106,7 +110,7 @@ function readingOrder(items, vp) {
     if (Math.abs(b) > Math.abs(a) * 0.5) continue;                  // turned text in a margin
     const h = it.height || Math.abs(it.transform[3]) || 10;
     const x0 = it.transform[4] - vp.viewBox[0], y0 = vp.viewBox[3] - it.transform[5] - h;
-    segs.push({ x0, x1: x0 + (it.width || 0), y0, y1: y0 + h, h, parts: [{ x: x0, w: it.width || 0, s: it.str }] });
+    segs.push({ x0, x1: x0 + (it.width || 0), y0, y1: y0 + h, h, font: it.fontName || "", parts: [{ x: x0, w: it.width || 0, s: it.str }] });
   }
   // the words of one line of one column become one piece; a gutter keeps two columns apart
   segs.sort((p, q) => p.y0 - q.y0 || p.x0 - q.x0);
@@ -126,6 +130,7 @@ function readingOrder(items, vp) {
       } else { cur = Object.assign({}, g, { parts: g.parts.slice() }); pieces.push(cur); }
     }
   }
+  if (pics && pics.length) { const kept = dropCaptions(pieces, pics); pieces.length = 0; pieces.push(...kept); }
   const margin = (p) => (p.y1 < H * 0.07 || p.y0 > H * 0.93) && p.x1 - p.x0 < W * 0.5;
   const top = pieces.filter((p) => margin(p) && p.y1 < H * 0.07), foot = pieces.filter((p) => margin(p) && p.y0 > H * 0.93);
   const leaves = [];
@@ -186,6 +191,65 @@ function readingOrder(items, vp) {
     }
   });
   return { out, placed, cols };
+}
+// ------------------------------------------------------------------ photos and their captions (13 Dec 2026 b)
+// Where each picture sits on the page, from the page's drawing instructions (no picture is decoded or looked at).
+async function pictureBoxes(pg, vp) {
+  const ops = await pg.getOperatorList(), O = pdfjsLib.OPS, W = vp.width, H = vp.height;
+  const mul = (a, b) => [a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1], a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3],
+    a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]];
+  const paint = new Set([O.paintImageXObject, O.paintInlineImageXObject, O.paintImageMaskXObject, O.paintJpegXObject, O.paintImageXObjectRepeat].filter((x) => x != null));
+  const stack = [], boxes = [];
+  let m = [1, 0, 0, 1, 0, 0];
+  for (let k = 0; k < ops.fnArray.length; k++) {
+    const fn = ops.fnArray[k], args = ops.argsArray[k];
+    if (fn === O.save) stack.push(m);
+    else if (fn === O.restore) m = stack.pop() || [1, 0, 0, 1, 0, 0];
+    else if (fn === O.transform) m = mul(m, args);
+    else if (fn === O.paintFormXObjectBegin) { stack.push(m); if (args && args[0]) m = mul(m, args[0]); }
+    else if (fn === O.paintFormXObjectEnd) m = stack.pop() || [1, 0, 0, 1, 0, 0];
+    else if (paint.has(fn)) {
+      const xs = [], ys = [];
+      [[0, 0], [1, 0], [0, 1], [1, 1]].forEach(([u, v]) => { xs.push(m[0] * u + m[2] * v + m[4]); ys.push(m[1] * u + m[3] * v + m[5]); });
+      const b = { x0: Math.min(...xs) - vp.viewBox[0], x1: Math.max(...xs) - vp.viewBox[0], y0: vp.viewBox[3] - Math.max(...ys), y1: vp.viewBox[3] - Math.min(...ys) };
+      const w = b.x1 - b.x0, h = b.y1 - b.y0;
+      if (w > 40 && h > 30 && w * h < W * H * 0.8) boxes.push(b);           // not an icon, nor the whole page's background
+    }
+  }
+  return boxes;
+}
+// A caption is a short run of lines right under a picture (or a line or two right over it) in a smaller type, or another
+// typeface, than the page's text. A run of five or more such lines is taken for text, and kept. Text printed on a
+// picture (a credit) is left out too. Ordinary text running on under a picture is always kept.
+function dropCaptions(pieces, pics) {
+  const chars = {};
+  pieces.forEach((p) => { chars[p.font] = (chars[p.font] || 0) + p.parts.reduce((n, q) => n + q.s.length, 0); });
+  const body = Object.keys(chars).sort((a, b) => chars[b] - chars[a])[0];
+  const hs = pieces.map((p) => p.h).sort((a, b) => a - b), med = hs[hs.length >> 1] || 10;
+  const over = (p, P) => Math.max(0, Math.min(p.x1, P.x1) - Math.max(p.x0, P.x0)) / Math.max(1, p.x1 - p.x0);
+  const drop = new Set();
+  for (const P of pics) {
+    pieces.forEach((p) => { if (over(p, P) > 0.9 && p.y0 >= P.y0 - 1 && p.y1 <= P.y1 + 1 && p.h < med * 1.15) drop.add(p); });
+    for (const dir of [1, -1]) {
+      const near = pieces.filter((p) => !drop.has(p) && over(p, P) >= 0.6
+        && (dir > 0 ? p.y0 >= P.y1 - 3 && p.y0 - P.y1 < p.h * 2.2 : p.y1 <= P.y0 + 3 && P.y0 - p.y1 < p.h * 2.2));
+      if (!near.length) continue;
+      near.sort((a, b) => (dir > 0 ? a.y0 - b.y0 : b.y0 - a.y0));
+      const first = near[0];
+      const small = first.h < med * 0.92, other = first.font !== body && first.h <= med * 1.15;
+      if (dir > 0 ? !(small || other) : !small) continue;
+      const block = [first];
+      for (let last = first, k = 0; k < 5; k++) {
+        const nx = pieces.find((p) => !block.includes(p) && over(p, P) >= 0.6 && p.font === first.font && Math.abs(p.h - first.h) < first.h * 0.15
+          && (dir > 0 ? p.y0 > last.y0 && p.y0 - last.y1 < last.h * 0.8 : p.y1 < last.y1 && last.y0 - p.y1 < last.h * 0.8));
+        if (!nx) break;
+        block.push(nx); last = nx;
+      }
+      if (block.length > (dir > 0 ? 4 : 2)) continue;
+      block.forEach((p) => drop.add(p));
+    }
+  }
+  return pieces.filter((p) => !drop.has(p));
 }
 async function scanPages(pdf) {
   const n = pdf.numPages;

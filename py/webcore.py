@@ -87,6 +87,9 @@ STATE_FILES = {"key": server.KEY_FILE, "settings": server.SETTINGS_FILE, "usage"
                "pronunciations": director.PRON_FILE, "photoUse": os.path.join(HERE, "photo_use.json"),
                "gemini": GEMINI_FILE}
 CACHE_LIMIT = 160 * 1024 * 1024          # saved voice clips kept in this browser; the oldest go first
+# 13 Dec 2026 (b): translations are kept in this browser too (with the clips, in its own storage), so a page made ready
+# to play with no signal can still be shown and read in its language after the app was closed. Forget clears them.
+brain.CACHE_FILE = os.path.join(server.CACHE_DIR, "brain_cache.json")
 JINA = "https://r.jina.ai/"
 
 # ------------------------------------------------------------------ what needs the Mac
@@ -998,7 +1001,7 @@ def snapshot():
 
 def prune_cache():
     try:
-        files = [os.path.join(server.CACHE_DIR, f) for f in os.listdir(server.CACHE_DIR)]
+        files = [os.path.join(server.CACHE_DIR, f) for f in os.listdir(server.CACHE_DIR) if not f.startswith("brain_cache")]
         stats = sorted(((os.path.getmtime(f), os.path.getsize(f), f) for f in files), reverse=True)
     except OSError:
         return
@@ -1010,6 +1013,7 @@ def prune_cache():
 
 
 def clear_cache():
+    brain._cache = None
     try:
         for f in os.listdir(server.CACHE_DIR):
             os.remove(os.path.join(server.CACHE_DIR, f))

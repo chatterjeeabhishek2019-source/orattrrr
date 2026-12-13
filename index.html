@@ -560,7 +560,7 @@
     .act .row { width: auto; }
     .paste { border-top: var(--hair) solid var(--line2); margin-top: 8px; }
     .paste textarea { padding: 15px 16px; min-height: 56px; height: 56px; font-size: 16px; }
-    .rl { grid-template-columns: 1fr; } .rl button, .rl button:first-child { border-left: 0; border-top: var(--hair) solid var(--line); padding: 10px 0; display: flex; align-items: baseline; gap: 12px; } .rl button:first-child { border-top: 0; } .rl button:nth-child(n+3) { display: none; } .rl small { margin: 0; flex: none; width: 64px; } .rl .when { display: none; } .rl b { font-size: 17px; }
+    .rl { grid-template-columns: 1fr; } .rl button, .rl button:first-child { border-left: 0; border-top: var(--hair) solid var(--line); padding: 10px 0; display: flex; align-items: baseline; gap: 12px; } .rl button:first-child { border-top: 0; }  .rl small { margin: 0; flex: none; width: 64px; } .rl .when { display: none; } .rl b { font-size: 17px; }
     .recent { margin-top: 10px; }
     .foot { padding: 8px 0 10px; } .foot q { display: none; }
     .col-m { padding-left: 0; padding-right: 0; }
@@ -857,6 +857,17 @@
 #dock .info { min-width: 0; overflow: hidden; }
 #dock #remaining, #dock #status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 @media (max-width: 720px) { #dock #remaining { letter-spacing: .1em; } #dock .drow { gap: 10px; } }
+/* 13 Dec 2026 (b): the last five pieces read, each title on up to two lines */
+.recent:not(.shelf) .rl { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.recent:not(.shelf) .rl b { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; font-size: 16px; line-height: 1.25; }
+@media (max-width: 720px) {
+  .recent:not(.shelf) .rl { grid-template-columns: 1fr; }
+  .recent:not(.shelf) .rl b { -webkit-line-clamp: 1; font-size: 16px; }
+  .recent:not(.shelf) .rl button { padding: 8px 0; }
+}
+/* 13 Dec 2026 (b): the sleep timer in the Now playing tray, and Ready with no signal */
+#np .opt.on .v { color: var(--gold); }
+#offBtn { white-space: nowrap; }
 </style>
 </head>
 <body>
@@ -1232,7 +1243,9 @@ function setIcon(name) {
 function say(msg, isError) { $("status").textContent = msg; $("status").className = isError ? "error" : ""; npSay(msg, isError); }
 function el(tag, cls, text) { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; }
 const speaker = () => S[S.gender];
-const narrate = () => ($("narrate").value || "");     // "" (as printed) or the language the text is shown and read in
+const narrate = () => ($("narrate").value || "");
+const GAPS = { sentence: 100, para: 450, head: 560 };   // ms of quiet added between clips (the Mac: 340, 850, 1000)
+function readLang() { return narrate(); }          // the language heard: webflow.js keeps a reading in its own     // "" (as printed) or the language the text is shown and read in
 async function post(path, body, raw) {
   const r = await fetch(path, raw || { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   if (!r.ok) {
@@ -1475,9 +1488,9 @@ function ago(t) {
 }
 function recentAdd(d, kind) {
   const item = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), kind: kind || "file", when: Date.now(), doc: slim(d) };
-  const list = recentRead().filter((r) => !(r.kind === item.kind && r.doc.title === item.doc.title));
+  const list = recentRead().filter((r) => !(r.kind === item.kind && recentTitle(r) === recentTitle(item)));   // two pasted texts are two pieces
   list.unshift(item); currentId = item.id;
-  recentWrite(list.slice(0, 3)); renderRecent();
+  recentWrite(list.slice(0, 5)); renderRecent();
 }
 function recentUpdate(d) {                       // a proofread or tidied version replaces the stored one
   const list = recentRead(), i = list.findIndex((r) => r.id === currentId);
@@ -2298,11 +2311,11 @@ $("readSelection").onclick = () => { const s = selectedSentences(); window.getSe
 // ---------------------------------------------------------------- playback
 function audioKey(i) {
   const f = flat[i], announce = headlinesMode && f.headline;
-  return [i, privacy, speaker(), $("brainToggle").checked, S.pace, announce, narrate(), paceFor(f), S.expressive !== false].join("|");
+  return [i, privacy, speaker(), $("brainToggle").checked, S.pace, announce, readLang(), paceFor(f), S.expressive !== false].join("|");
 }
 function fetchAudio(i) {
   const brainOn = $("brainToggle").checked;
-  const f = flat[i], lang = narrate(), announce = headlinesMode && f.headline;
+  const f = flat[i], lang = readLang(), announce = headlinesMode && f.headline;
   const words = lang ? { sentences: unitSentences(f), announce: announce ? f.article + 1 : null }
     : { text: announce ? "Article " + (f.article + 1) + ". " + f.text : f.text };
   const rate = paceFor(f);
@@ -2690,7 +2703,7 @@ function start(list, at, headlines) {
   headlinesMode = !!headlines;
   if (!privacy) { say("First choose how private this document is: Private, Masked or Cloud.", true); $("privacy").scrollIntoView({ behavior: "smooth", block: "start" }); return; }
   if (!trReady()) { stop(); say(whyNotReady(), true); return; }
-  queue = list; qpos = at != null ? Math.max(0, list.indexOf(at)) : 0;
+  queue = list; qpos = at != null ? Math.max(0, list.indexOf(at)) : 0; webHeard();
   sigAllowed = at == null; pendingSeek = 0; pendingFrac = 0;
   if (!narrate() && $("brainToggle").checked) return prepareThenPlay();
   playCurrent();
@@ -2770,7 +2783,7 @@ player.onended = () => {
   }
   sigAllowed = true;
   // A careful reader breathes between sentences and stops longer between paragraphs and after headings.
-  let gap = (!there ? 0 : here.head || there.head ? 1000 : there.para !== here.para ? 850 : 340) * gapX();
+  let gap = (!there ? 0 : here.head || there.head ? GAPS.head : there.para !== here.para ? GAPS.para : GAPS.sentence) * gapX();
   gap += musicGap(here, there);
   const mine = token;
   webPause(gap / parseFloat($("rate").value), mine).then((ok) => { if (ok && mine === token && playing) playCurrent(); });
@@ -2999,7 +3012,7 @@ function cps() { return cpsSecs > 6 ? cpsChars / cpsSecs : 12.5 * ({ unhurried: 
 function gapX() { return { unhurried: 1.3, natural: 1, brisk: 0.85 }[S.pace] || 1; }
 function gapAfter(i, j) {
   const here = flat[i], there = flat[j]; if (!there) return 0;
-  return (here.head || there.head ? 1000 : there.para !== here.para ? 850 : 340) * gapX() / 1000;
+  return (here.head || there.head ? GAPS.head : there.para !== here.para ? GAPS.para : GAPS.sentence) * gapX() / 1000;
 }
 function timeline() {                            // when each sentence starts, and the total, at the current speed
   const list = queue.length ? queue : doc ? range(0, flat.length - 1).filter((i) => !isHeld(flat[i])) : [];
@@ -3592,7 +3605,7 @@ $("narrate").addEventListener("change", () => { privSum(); npUpdate(); });
 // --- Now playing
 let npUnit = -1, npWords = [], npRaf = 0, npTitleNow = "";
 const kindOf = (d) => (d.photo || (d.parts || []).some((x) => x.photo) ? "Photographed page" : d.source === "web" ? "Web page" : ({ text: "Pasted text", link: "Web page", photo: "Photographed page" })[pendingKind] || "Document");
-const shown = (f) => f.els.map((e) => e.textContent.trim()).join(" ").replace(/\s+/g, " ");
+let shown = (f) => f.els.map((e) => e.textContent.trim()).join(" ").replace(/\s+/g, " ");
 function npOpen() { if (!doc) return; body.classList.add("np-open"); npUpdate(); }
 function npClose() { body.classList.remove("np-open"); }
 function npReset() { npUnit = -1; npWords = []; npTitleNow = ""; $("npNow").textContent = ""; $("npWas").textContent = ""; npUpdate(); }
@@ -3610,7 +3623,7 @@ function npUpdate() {
   const active = qpos >= 0 && queue.length > 0, idx = active ? queue[qpos] : -1, unit = active ? flat[idx] : null;
   const arts = doc.articles || [], art = unit && unit.article != null ? arts[unit.article] : null;
   npSetTitle(clean(art ? art.title : doc.title) || "This page");
-  $("npSrc").textContent = kindOf(doc) + (narrate() ? " · " + langName() : "");
+  $("npSrc").textContent = kindOf(doc) + (readLang() ? " · " + (LANGS[readLang()] || ["English"])[0] : "");
   $("npOf").textContent = doc.book ? (art ? clean(doc.title) : arts.length ? arts.filter((a) => a.title !== "Opening pages").length + " chapters" : "")
     : art ? "Article " + (unit.article + 1) + " of " + arts.length : arts.length ? arts.length + " articles" : "";
   $("npPriv").textContent = privacy ? PRIV_NAME[privacy] : "Not yet chosen";
@@ -3717,5 +3730,6 @@ refreshState(true);
 <script src="webbooks.js"></script>
 <script src="webplayer.js"></script>
 <script src="webflow.js"></script>
+<script src="webmore.js"></script>
 </body>
 </html>
