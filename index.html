@@ -2462,7 +2462,7 @@ function litSentence(k) {
   if (qpos < 0 || qpos >= queue.length || k === litK) return;
   const els = flat[queue[qpos]].els; litK = k;
   els.forEach((e, i) => { e.classList.toggle("now", i === k); e.classList.toggle("queued", i > k); });
-  els[Math.min(k, els.length - 1)].scrollIntoView({ behavior: "smooth", block: "center" });
+  (window.webFollow || ((e) => e.scrollIntoView({ behavior: "smooth", block: "center" })))(els[Math.min(k, els.length - 1)]);
 }
 function seekSentence(k) {
   const f = flat[queue[qpos]];
@@ -3756,5 +3756,6 @@ refreshState(true);
 <script src="webmore.js"></script>
 <script src="webchap.js"></script>
 <script src="webawake.js"></script>
+<script src="webease.js"></script>
 </body>
 </html>
