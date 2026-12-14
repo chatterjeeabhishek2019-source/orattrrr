@@ -40,6 +40,7 @@ function letSleep(why) {
   if (!waits.size && onKeep()) { player.pause(); player.loop = false; }
 }
 window.webWait = () => keepAwake("clip");
+window.webWaits = () => waits.size;               // webawake.js: the long quiet sound plays while anything waits
 window.webWoke = () => { waits.delete("clip"); player.loop = false; if (onKeep() && !waits.size) player.pause(); };
 setInterval(() => {                                // never left humming once nothing waits
   if (waits.has("clip") && !playing) waits.delete("clip");

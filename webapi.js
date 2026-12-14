@@ -21,6 +21,7 @@ function start() {
     const m = e.data;
     if (typeof m === "string") {                    // progress of a translation or proofreading the worker is busy with
       try { const p = JSON.parse(m); if (p.message) BUSY[p.kind] = p; else delete BUSY[p.kind]; } catch (err) {}
+      try { WEB.onBusy && WEB.onBusy(); } catch (err) {}
       return;
     }
     if (m.type === "jobs-done") { for (const k in BUSY) delete BUSY[k]; if (m.state) keep(m.state); return; }
@@ -515,7 +516,18 @@ async function route(url, init) {
     reply.clone().json().then((j) => { if (j.code === "no_key" && WEB.onNeedKey) WEB.onNeedKey(); }).catch(() => {});
   return reply;
 }
-window.fetch = (input, init) => (typeof input === "string" && input.startsWith("/api/") ? route(input, init) : realFetch(input, init));
+// 14 Dec 2026: how much work is under way (opening a document, translating, proofreading), so webawake.js keeps a
+// long quiet sound playing meanwhile: an Android phone freezes a silent app soon after it is locked or left.
+const LONG = /^\/api\/(load|load-pages|load-url|scan-page|photo|stitch|gap-crop|proofread|sense|translate)(\?|$)/;
+let longCalls = 0;
+WEB.busy = () => longCalls + Object.keys(BUSY).length;
+const told = () => { try { WEB.onBusy && WEB.onBusy(); } catch (e) {} };
+async function counted(input, init) {
+  const long = LONG.test(input);
+  if (long) { longCalls++; told(); }
+  try { return await route(input, init); } finally { if (long) { longCalls--; told(); } }
+}
+window.fetch = (input, init) => (typeof input === "string" && input.startsWith("/api/") ? counted(input, init) : realFetch(input, init));
 
 WEB.pdfLines = (file) => pdfPages(file);          // for checking how a PDF is read (tests)
 WEB.hasKey = () => { try { return !!JSON.parse(read()).key; } catch (e) { return false; } };
