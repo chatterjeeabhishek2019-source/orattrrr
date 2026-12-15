@@ -60,37 +60,107 @@ function answer(msg) {
   }
 }
 
-// ------------------------------------------------------------------ jobs, and asking Gemini side by side (13 Dec 2026)
-// The engine works out the requests a translation, proofreading or sense-check job will make (core.deferred_requests); they are sent here, at most
-// four at a time, while the worker stays free to answer the page (a voice clip can be made meanwhile). The job then runs
-// and finds every answer already there. A model that is busy or out of its free allowance passes to the next.
+// ------------------------------------------------------------------ jobs, and asking Gemini side by side (13 and 15 Dec 2026)
+// The engine works out the requests a translation, proofreading or sense-check job will make (core.deferred_requests);
+// they are sent here side by side, while the worker stays free to answer the page (a voice clip can be made meanwhile).
+// The job then runs and finds every answer already there.
+// 15 Dec 2026: on a busy evening 390 sentences took over 10 minutes, because every request tried the same overloaded
+// model first and waited up to a minute for it to say so. Now what one request learns, all of them use: a model that is
+// busy rests for some seconds, one over its limit rests as long as Google says, and a request that gets no answer in
+// `hedge` seconds is also put to another model; the first good answer wins. `limit` is the most one request may take.
 const GEMINI = "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent";
-async function askOne(r, key) {
-  if (core.TEST_VOICE) {                          // test mode: a made-up answer after about 3 seconds, nothing sent
-    await new Promise((res) => setTimeout(res, 3000));
-    return { key: r.key, status: 200, text: core.stand_in_answer(r.body), model: "test", spent: [] };
-  }
-  const spent = [];
-  let status = 0, text = "", model = "";
-  for (model of r.models) {
-    const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 90000);
-    try {
-      const reply = await fetch(GEMINI.replace("%s", model), { method: "POST", signal: stop.signal,
-        headers: { "Content-Type": "application/json; charset=utf-8", "x-goog-api-key": key }, body: r.body });
-      status = reply.status; text = await reply.text();
-    } catch (e) { status = 0; }
-    clearTimeout(timer);
-    if (status === 429) spent.push(model);
-    if (status === 200 || ![0, 404, 429, 500, 503].includes(status)) break;
-  }
-  return { key: r.key, status, text, model, spent };
+const health = {};                                 // model -> { until: rests till then, streak: busy replies in a row, live: requests out }
+const about = (m) => health[m] || (health[m] = { until: 0, streak: 0, live: 0 });
+const PER_MODEL = 3;                               // requests out to one model at a time, while another model is free
+function pickModel(models, not) {                  // { model } to ask now, or { wait } ms until one has rested
+  const now = Date.now(), open = models.filter((m) => !not.has(m));
+  if (!open.length) return { wait: Infinity };
+  const awake = open.filter((m) => about(m).until <= now);
+  if (!awake.length) return { wait: Math.min(...open.map((m) => about(m).until)) - now };
+  return { model: awake.find((m) => about(m).live < PER_MODEL) || awake.reduce((a, b) => (about(b).live < about(a).live ? b : a)) };
 }
-async function askAll(list) {
-  const key = core.gemini_key(), out = [];
+function restModel(model, status, text) {          // what its answer says about when to ask it again
+  const h = about(model), now = Date.now();
+  let ms;
+  if (status === 429) {
+    const m = /"retryDelay":\s*"([\d.]+)s"/.exec(text || "");
+    ms = /PerDay/.test(text || "") ? Math.max(900, m ? +m[1] : 0) * 1000 : (m ? +m[1] + 1 : 30) * 1000;
+  } else if (status === 404) ms = 864e5;           // retired
+  else ms = Math.min(12, 3 * 2 ** h.streak++) * 1000;      // busy, or it did not answer: such spells pass quickly
+  h.until = Math.max(h.until, now + ms);
+}
+function bodyFor(r, model) {                       // plain translating needs no long thinking; the newest models have no "minimal"
+  if (!r.quick || /gemini-(3\.[789]|[4-9])/.test(model)) return r.body;
+  const b = JSON.parse(r.body);
+  b.generationConfig.thinkingConfig = { thinkingLevel: "minimal" };
+  return JSON.stringify(b);
+}
+function usable(text, wantsList) {                 // a whole answer: not cut off, and (a translation) well-formed
+  try {
+    const c = JSON.parse(text).candidates[0];
+    if (c.finishReason && c.finishReason !== "STOP") return false;
+    const words = c.content.parts.filter((p) => !p.thought).map((p) => p.text || "").join("");
+    return wantsList ? Array.isArray(JSON.parse(words)) : !!words.trim();
+  } catch (e) { return false; }
+}
+function askOne(r, key, stopped) {
+  if (core.TEST_VOICE)                            // test mode: a made-up answer after about 3 seconds, nothing sent
+    return new Promise((res) => setTimeout(res, 3000)).then(() => ({ key: r.key, status: 200, text: core.stand_in_answer(r.body), model: "test", spent: [] }));
+  const ends = Date.now() + (r.limit || 180) * 1000, hedge = (r.hedge || 45) * 1000;
+  return new Promise((resolve) => {
+    const out = new Map(), spent = [], gave = new Map();      // model -> its AbortController; model -> poor answers it gave
+    let last = { status: 0, text: "", model: "" }, over = false, timer = null;
+    const finish = (status, text, model) => {
+      if (over) return;
+      over = true; clearTimeout(timer); clearTimeout(end);
+      for (const c of out.values()) c.abort();
+      resolve({ key: r.key, status, text, model, spent });
+    };
+    const end = setTimeout(() => finish(last.status === 200 ? 0 : last.status, last.text, last.model), Math.max(0, ends - Date.now()));
+    const again = (ms) => { clearTimeout(timer); timer = setTimeout(next, ms); };
+    async function send(model) {
+      const c = new AbortController(), h = about(model);
+      out.set(model, c); h.live++;
+      const slow = setTimeout(() => { if (!over) restModel(model, 0); }, hedge);      // others should not wait for it either
+      let status = 0, text = "";
+      try {
+        const reply = await fetch(GEMINI.replace("%s", model), { method: "POST", signal: c.signal,
+          headers: { "Content-Type": "application/json; charset=utf-8", "x-goog-api-key": key }, body: bodyFor(r, model) });
+        text = await reply.text(); status = reply.status;
+      } catch (e) {}
+      clearTimeout(slow); h.live--; out.delete(model);
+      if (over) return;
+      if (status === 200) {
+        h.streak = 0; h.until = 0;
+        if (!r.quick || usable(text, r.list)) return finish(200, text, model);
+        gave.set(model, (gave.get(model) || 0) + 1);          // cut off or garbled: another model
+      } else {
+        last = { status, text, model };
+        if (status === 429 && /PerDay/.test(text)) spent.push(model);
+        if ([0, 404, 429, 500, 502, 503, 504].includes(status)) restModel(model, status, text);
+        else if (/think/i.test(text)) gave.set(model, 1);     // it does not take this kind of request
+        else return finish(status, text, model);              // the key itself is refused: no model will answer
+      }
+      next();
+    }
+    function next() {
+      if (over) return;
+      if (stopped && stopped()) return finish(0, "", "");
+      if (out.size >= 2) return again(1000);
+      const got = pickModel(r.models, new Set([...out.keys(), ...gave.keys()]));
+      if (got.model) { send(got.model); return again(hedge); }
+      if (out.size) return again(1000);
+      if (got.wait === Infinity || Date.now() + got.wait > ends) return finish(last.status === 200 ? 0 : last.status, last.text, last.model);
+      again(Math.max(200, got.wait));
+    }
+    next();
+  });
+}
+async function askAll(list) {                      // every answer is handed to the engine as it arrives
+  const key = core.gemini_key(), stopped = () => core.job_stopped();
   let next = 0;
-  const lane = async () => { while (next < list.length) { const r = list[next++]; out.push(await askOne(r, key)); } };
-  await Promise.all([lane(), lane(), lane(), lane()]);
-  return out;
+  const lane = async () => { while (next < list.length && !stopped()) core.supply(JSON.stringify([await askOne(list[next++], key, stopped)])); };
+  await Promise.all(Array.from({ length: list[0].quick ? 8 : 4 }, lane));
 }
 let draining = false;
 async function runJobs() {
@@ -98,13 +168,13 @@ async function runJobs() {
   draining = true;
   try {
     while (core.has_deferred()) {
-      // a translation needs 2 rounds; proofreading up to 4 (columns, edit pass, gap pass, closer looks) and the sense
-      // check 3 (read-through, looks, decisions): each round is asked side by side
+      // a translation needs 2 rounds, and up to 3 more for sentences whose answer was refused; proofreading up to 4
+      // (columns, edit pass, gap pass, closer looks) and the sense check 3 (read-through, looks, decisions)
       for (let round = 0; round < 6; round++) {
         let list = [];
         try { list = JSON.parse(core.deferred_requests()); } catch (e) {}
         if (!list.length) break;
-        core.supply(JSON.stringify(await askAll(list)));
+        await askAll(list);
       }
       core.run_one_deferred();
     }

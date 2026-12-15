@@ -157,11 +157,11 @@ whyNotReady = function () {                        // eslint-disable-line no-glo
   return tr && tr.state === "waiting" ? "Translating starts when the proofreading is done." : "Choose the language again, or switch back to English.";
 };
 
-const trWork = { busy: false, current: null, stalled: false, message: "" };      // current: { t, k }
+const trWork = { busy: false, current: null, stalled: false, message: "" };      // current: { t, ks }
 function wanted(keys, first, t = tr) {             // add to what is to be translated; `first` goes to the front
   if (!t) return;
   (first ? keys.slice().reverse() : keys).forEach((k) => {
-    if (isReady(k, t) || (trWork.current && trWork.current.t === t && trWork.current.k === k)) return;
+    if (isReady(k, t) || (trWork.current && trWork.current.t === t && trWork.current.ks.includes(k))) return;
     t.tried.delete(k);
     const at = t.queue.indexOf(k);
     if (at >= 0) t.queue.splice(at, 1);
@@ -183,7 +183,7 @@ function settleWaiters() {
     const w = waiters[i], t = T(w.lang);
     if (!t) { waiters.splice(i, 1); w.reject(new Error("The text can no longer be read in " + nameOf(w.lang) + ".")); continue; }
     if (isReady(w.k, t)) { waiters.splice(i, 1); w.resolve(); }
-    else if (t.tried.has(w.k) && !t.queue.includes(w.k) && !(trWork.current && trWork.current.t === t && trWork.current.k === w.k)) {
+    else if (t.tried.has(w.k) && !t.queue.includes(w.k) && !(trWork.current && trWork.current.t === t && trWork.current.ks.includes(w.k))) {
       waiters.splice(i, 1);
       w.reject(new Error("Part of " + keyName(w.k) + " could not be translated into " + nameOf(w.lang) + (t.error ? ": " + t.error : ".") + " Press Try again above the text."));
     }
@@ -202,6 +202,7 @@ function nextWork() {                              // what the reading needs fir
   return null;
 }
 
+const TOGETHER = 450;                             // sentences translated in one go
 async function pumpTranslation() {
   if (trWork.busy || (tr && tr.state === "waiting")) return;
   const mine = trToken;
@@ -210,9 +211,18 @@ async function pumpTranslation() {
     for (let t = nextWork(); t && mine === trToken; t = nextWork()) {
       const k = t.queue.shift();
       if (isReady(k, t)) { t.tried.add(k); continue; }
-      trWork.current = { t, k }; t.halt = false;
-      const ask = [...new Set(sentencesOf(k).concat(t.titlesDone ? [] : titleSentences()))].filter((s) => !(t.store.get(s) || {}).ok);
-      const what = () => "Translating " + keyName(k) + " into " + nameOf(t.lang) + (t !== tr && t === heardT() ? ", for the reading under way" : "");
+      // 15 Dec 2026: the articles waiting next go along in the same go (up to about TOGETHER sentences), so "Translate
+      // all" sends many requests at once instead of finishing one article before beginning the next
+      const ks = [k], left = (key) => sentencesOf(key).filter((s) => !(t.store.get(s) || {}).ok);
+      let ask = left(k);
+      while (t.queue.length) {
+        const more = left(t.queue[0]);
+        if (ask.length + more.length > TOGETHER) break;
+        ks.push(t.queue.shift()); ask = ask.concat(more);
+      }
+      trWork.current = { t, ks }; t.halt = false;
+      ask = [...new Set(ask.concat(t.titlesDone ? [] : titleSentences().filter((s) => !(t.store.get(s) || {}).ok)))];
+      const what = () => "Translating " + (ks.length > 1 ? ks.length + " " + word(ks.length) : keyName(k)) + " into " + nameOf(t.lang) + (t !== tr && t === heardT() ? ", for the reading under way" : "");
       keepAwake("translate");
       statusBox(trWork.message = what() + "…");
       let error = "";
@@ -230,12 +240,12 @@ async function pumpTranslation() {
       } catch (e) {
         error = e.message;
         if (document.hidden && /answer|reached|connection|time/i.test(error)) {     // held back by a locked phone: again later
-          t.queue.unshift(k); trWork.stalled = true; trWork.current = null; t.job = null;
+          t.queue.unshift(...ks); trWork.stalled = true; trWork.current = null; t.job = null;
           return;
         }
       }
       if (mine !== trToken) return;
-      t.job = null; t.error = error; t.tried.add(k); trWork.current = null;
+      t.job = null; t.error = error; ks.forEach((x) => t.tried.add(x)); trWork.current = null;
       if (t === tr) paint();
       settleWaiters();
     }

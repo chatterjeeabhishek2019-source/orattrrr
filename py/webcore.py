@@ -1093,6 +1093,12 @@ def _gemini_text(parts, system, models=None):
         got = _PREFETCH.get(_ask_key(parts[0]["text"], system))
         if got is not None:
             return got
+        if _NO_ASK[0] is not None and _is_tr_system(system):       # asked for already, side by side: never one by one
+            try:                                       # a sentence whose answers were refused: say why
+                told = _NO_ASK[0]["told"].get(json.loads(parts[0]["text"])["sentences"][0]["text"])
+            except (ValueError, KeyError, IndexError, TypeError):
+                told = None
+            raise brain.BrainError(told or _NO_ASK[0]["trouble"] or "Gemini gave no usable translation")
         if TEST_VOICE and (_is_tr_system(system) or _proof_system(system)):
             return _stand_in_text(parts[0]["text"], system)
     key = gemini_key()
@@ -1245,93 +1251,211 @@ def run_deferred():
             pass
 
 
-# ------------------------------------------------------------------ translating fast (13 Dec 2026)
-# The Mac sends a translation to Claude in batches, three side by side. A browser worker has no threads, so here every
-# batch used to wait for the one before: a long article took minutes. Now, before a translation job runs, the requests
-# it will make are worked out here exactly as the Mac's code makes them, and the worker sends them to Gemini side by
-# side (worker.js). The Mac's code then runs as before and finds each answer already there; anything it asks that was
-# not worked out ahead (a sentence asked again because its answer was refused) is asked the usual way.
-brain.TR_BATCH = 30                                # fewer, larger requests: Gemini's free tier counts requests
+# ------------------------------------------------------------------ translating fast (13 Dec 2026; rebuilt 15 Dec 2026)
+# The Mac sends a translation to Claude in batches, three side by side. A browser worker has no threads, so here the
+# whole translation is asked for by worker.js, many batches at once, BEFORE the Mac's code runs:
+#   round 0  a short brief of the whole piece, and the religious names (at most BRIEF_WAIT seconds: if Gemini is too
+#            busy, the opening of the piece stands in for the brief, and nothing waits for it);
+#   round 1  every sentence, in batches; each answer is checked by the Mac's own rules and kept as it arrives;
+#   then     only the sentences with no usable answer, together, told what was wrong, up to three times.
+# The Mac's code then finds every translation kept, and only puts the document together. It never asks Gemini itself
+# here: asking one sentence at a time is what made 390 sentences take over 10 minutes when Gemini was busy. What is
+# still missing after TR_TIME seconds is reported, and "Try again" asks for those sentences only.
+TR_TIME = 115                                      # seconds for a whole translation, whatever Gemini does
+BRIEF_WAIT = 12
+BATCH_SENTENCES, BATCH_LETTERS = 36, 4500          # a batch this size comes back in about 10 to 15 seconds
 _PREFETCH = {}                                     # (system, prompt) fingerprint -> Gemini's words
+_NO_ASK = [None]                                   # while a planned translation is put together: why nothing more is asked
 _mac_start_translation = server.start_translation
+_mac_template, _mac_save = brain.tr_template, brain._save
 
 
 def _ask_key(prompt, system):
     return hashlib.sha1(((system or brain.SYSTEM) + "\0" + prompt).encode("utf-8")).hexdigest()
 
 
+class _quick_engine:
+    """For one step of a translation: each sentence's hidden wording is worked out once (the Mac's code asks for it many
+    times over), and the kept translations are written to storage once, not after every sentence."""
+    def __enter__(self):
+        made, self.dirty = {}, False
+
+        def template(piece, privacy):
+            got = made.get((piece, privacy))
+            if got is None:
+                got = made[(piece, privacy)] = _mac_template(piece, privacy)
+            return got[0], dict(got[1]), dict(got[2])
+
+        def save():
+            self.dirty = True
+        brain.tr_template, brain._save = template, save
+
+    def __exit__(self, *_):
+        brain.tr_template, brain._save = _mac_template, _mac_save
+        if self.dirty:
+            _mac_save()
+
+
 def _start_translation(data):
     job = _mac_start_translation(data)
     if _DEFERRED:
-        _DEFERRED[-1].plan = {"sentences": [str(t) for t in (data.get("sentences") or [])][:6000],
-                              "mode": data.get("mode"), "privacy": data.get("privacy"), "stage": 0}
+        _DEFERRED[-1].plan = {"kind": "translate", "sentences": [str(t) for t in (data.get("sentences") or [])][:6000],
+                              "mode": data.get("mode"), "privacy": data.get("privacy"), "stage": 0, "job": job,
+                              "batches": {}, "why": {}, "told": {}, "refused": {}, "trouble": "", "began": server.time.time()}
     return job
 
 
 server.start_translation = _start_translation
 
 
+def _tr_plan():
+    plan = getattr(_DEFERRED[0], "plan", None) if _DEFERRED else None
+    return plan if plan and plan.get("kind") == "translate" else None
+
+
+def job_stopped():
+    """True when the page has given up the translation being asked for (worker.js then sends nothing more)."""
+    plan = _tr_plan()
+    return bool(plan and (server.TRANSLATE_JOBS.get(plan["job"]) or {}).get("stop"))
+
+
 def _tr_units(plan):
     """The stretches translate_document will ask for, in its order, and those not yet translated."""
-    units = list(dict.fromkeys(p for s in plan["sentences"] for p in server.reading_pieces(s)[0]
-                               if director.language(p) == "en" and server.needs_translation(p, plan["privacy"])))
+    if "units" not in plan:
+        plan["units"] = list(dict.fromkeys(p for s in plan["sentences"] for p in server.reading_pieces(s)[0]
+                                           if director.language(p) == "en" and server.needs_translation(p, plan["privacy"])))
+    units = plan["units"]
     return units, [u for u in units if not brain.translation_for(u, plan["mode"], plan["privacy"])]
 
 
-def _request(prompt, system):
-    return {"key": _ask_key(prompt, system), "body": _text_body([{"text": prompt}], system),
-            "models": arrange.model_order(arrange.MODELS, _spent, server.time.time())}
+def _request(prompt, system, models, hedge, limit):
+    return {"key": _ask_key(prompt, system), "body": _text_body([{"text": prompt}], system), "models": list(models),
+            "quick": True, "list": system not in (brain.BRIEF_SYSTEM, brain.MYTH_SYSTEM), "hedge": hedge, "limit": limit}
+
+
+def _tr_batches(plan, units, todo, most, letters):
+    """The sentences still to translate as Gemini requests, in order; neighbours outside a batch go along as context."""
+    at = {u: i for i, u in enumerate(units)}
+    mode, privacy = plan["mode"], plan["privacy"]
+    system, left = brain._tr_system(mode), TR_TIME - (server.time.time() - plan["began"])
+    groups, size = [], 0
+    for u in todo:
+        if not groups or len(groups[-1]) >= most or size + len(u) > letters:
+            groups.append([])
+            size = 0
+        groups[-1].append(u)
+        size += len(u)
+    out = []
+    for group in groups:
+        entries = []
+        for i, u in enumerate(group):
+            text, tokens, _ = brain.tr_template(u, privacy)
+            e = {"i": i, "text": text}
+            if tokens:
+                e["tokens"] = tokens
+            n = at[u]
+            if n and (i == 0 or group[i - 1] != units[n - 1]):
+                e["before"] = brain.tr_template(units[n - 1], privacy)[0]
+            if n + 1 < len(units) and (i + 1 == len(group) or group[i + 1] != units[n + 1]):
+                e["after"] = brain.tr_template(units[n + 1], privacy)[0]
+            if u in plan["why"]:
+                e["rejected"] = plan["why"][u]
+            entries.append(e)
+        r = _request(json.dumps({"brief": plan["brief"], "sentences": entries}, ensure_ascii=False), system,
+                     sorted(arrange.TRANSLATING, key=lambda m: sum(m in plan["refused"].get(u, ()) for u in group)),
+                     15, max(5, round(left)))      # a model whose answer was refused is the last to be asked again
+        plan["batches"][r["key"]] = group
+        out.append(r)
+    return out
+
+
+def _tr_requests(plan):
+    """deferred_requests() for a translation: the next round, or [] when there is nothing more to ask."""
+    units, todo = _tr_units(plan)
+    mode, privacy, stage = plan["mode"], plan["privacy"], plan["stage"]
+    left = TR_TIME - (server.time.time() - plan["began"])
+    if not todo or mode not in brain.TR_LANGS or stage > 4 or job_stopped() or (stage > 1 and left < 8):
+        plan["stage"] = 9
+        return []
+    plan["stage"] = stage + 1
+    if stage == 0:
+        words = [brain.tr_template(u, privacy)[0] for u in units]
+        text = "\n".join(words)
+        plan["brief"] = "The piece opens: " + " ".join(words)[:600]
+        plan["first"] = [_request(text[:40000], brain.BRIEF_SYSTEM, arrange.BRIEFING, 5, BRIEF_WAIT)]
+        if mode in brain.MASKED_MODES and privacy == "cloud":
+            plan["first"].append(_request(text[:14000], brain.MYTH_SYSTEM, arrange.BRIEFING, 5, BRIEF_WAIT))
+        _emit("translate", "Reading the whole piece first\u2026", len(units) - len(todo), len(units))
+        if len(units) > 3:
+            return plan["first"]
+        plan["stage"] = 2                          # a line or two (a title) needs no brief
+        stage = 1
+    if stage == 1:
+        brief = (_PREFETCH.get(plan["first"][0]["key"]) or "").strip()
+        if brief:
+            plan["brief"] = brief[:1200]
+        if len(plan["first"]) > 1 and plan["first"][1]["key"] in _PREFETCH:
+            brain.learn_myth_names(units, privacy)
+        _emit("translate", "Translating: %d of %d sentences" % (len(units) - len(todo), len(units)), len(units) - len(todo), len(units))
+        return _tr_batches(plan, units, todo, BATCH_SENTENCES, BATCH_LETTERS)
+    out = _tr_batches(plan, units, todo, 12, 1500)         # refused or unanswered: smaller, so they come back soon
+    if stage > 2 and len(out) <= 3:                        # a stubborn few: two models at once, either will do
+        out += [dict(r, models=r["models"][1:] + r["models"][:1]) for r in out]
+    return out
+
+
+def _tr_settle(plan, group, text, model):
+    """Check one batch's answer by the Mac's rules and keep what passes."""
+    try:
+        reply = brain._parse_reply(text)
+    except brain.BrainError:
+        return
+    by_index = {e.get("i"): e for e in reply if isinstance(e, dict)}
+    mode, privacy = plan["mode"], plan["privacy"]
+    for i, u in enumerate(group):
+        masked, tokens, _ = brain.tr_template(u, privacy)
+        good, why = brain.check_translation(by_index.get(i), masked, tokens, mode)
+        if good:
+            with brain._lock:
+                brain._load()[brain._tr_key(u, mode, masked)] = good
+            brain._save()
+            plan["why"].pop(u, None)
+        else:
+            # both rules every time: told only of its last slip, Gemini mends that one and makes the other
+            held, digits = brain.TOKEN.findall(masked), re.findall(r"\d+", brain.TOKEN.sub(" ", masked))
+            plan["why"][u] = why[0] + "".join((
+                ". Use each of these exactly once: %s" % ", ".join("{{X%s}}" % t for t in held) if held else "",
+                ". These figures are not placeholders; write each as it is, in 0-9, never as a word: %s" % ", ".join(digits) if digits else ""))
+            plan["told"][masked] = why[1]
+            plan["refused"].setdefault(u, set()).add(model)
+    units, todo = _tr_units(plan)
+    done = len(units) - len(todo)
+    if plan["job"] in server.TRANSLATE_JOBS:
+        server.TRANSLATE_JOBS[plan["job"]].update(done=done, total=len(units))
+    _emit("translate", "Translating: %d of %d sentences" % (done, len(units)), done, len(units))
 
 
 def deferred_requests():
     """JSON list of the Gemini requests the next job will make that can be asked now, side by side; [] for none."""
     if not _DEFERRED or not getattr(_DEFERRED[0], "plan", None) or not (gemini_key() or TEST_VOICE):
         return "[]"
-    plan, out = _DEFERRED[0].plan, []
+    plan = _DEFERRED[0].plan
     if plan.get("kind") == "check":                # proofreading or the sense check after it
         return _proof_requests(plan)
-    try:
-        units, todo = _tr_units(plan)
-        mode, privacy = plan["mode"], plan["privacy"]
-        if not todo or mode not in brain.TR_LANGS:
-            plan["stage"] = 9
-        elif plan["stage"] == 0:                   # the brief and the religious names (translate_document's first step)
-            text = "\n".join(brain.tr_template(u, privacy)[0] for u in units)[:14000]
-            if text.strip():
-                out.append(_request(text, brain.BRIEF_SYSTEM))
-                plan["brief_key"] = out[-1]["key"]
-                if mode in brain.MASKED_MODES and privacy == "cloud":
-                    out.append(_request(text, brain.MYTH_SYSTEM))
-            plan["stage"] = 1
-        elif plan["stage"] == 1:                   # every batch, as brain.translate makes them
-            plan["stage"] = 9
-            brief = _PREFETCH.get(plan.get("brief_key"))
-            if brief is None:
-                return "[]"
-            brief = brief.strip()[:1200]
-            near = {u: (units[i - 1] if i else "", units[i + 1] if i + 1 < len(units) else "") for i, u in enumerate(units)}
-            made = {u: brain.tr_template(u, privacy) for u in dict.fromkeys(units)}
-            wording = lambda u: brain.tr_template(u, privacy)[0] if u else ""   # noqa: E731
-            system = brain._tr_system(mode)
-            for start in range(0, len(todo), brain.TR_BATCH):
-                entries = []
-                for i, u in enumerate(todo[start:start + brain.TR_BATCH]):
-                    e = {"i": i, "text": made[u][0], "tokens": made[u][1]}
-                    if u in near:
-                        e["before"], e["after"] = wording(near[u][0]), wording(near[u][1])
-                    entries.append(e)
-                out.append(_request(json.dumps({"brief": brief, "sentences": entries}, ensure_ascii=False), system))
-    except Exception:                              # nothing is lost: the job asks the usual way
-        plan["stage"] = 9
+    if plan["stage"] == 9:
         return "[]"
-    if out:
-        _emit("translate", "Reading the whole piece first…" if plan["stage"] == 1 else
-              "Translating %d sentences, several parts at once…" % len(todo), 0, len(units))
-    return json.dumps(out, ensure_ascii=False)
+    try:
+        with _quick_engine():
+            return json.dumps(_tr_requests(plan), ensure_ascii=False)
+    except Exception as e:                         # nothing is lost: the job asks the usual way
+        LOG.append({"translation plan": repr(e)})
+        plan["stage"], plan["broken"] = 9, True
+        return "[]"
 
 
 def supply(replies_json):
     """The answers worker.js got for deferred_requests(): kept for the job to find."""
+    plan = _tr_plan()
     for r in json.loads(replies_json or "[]"):
         if r.get("model"):
             _post_gemini.model = r["model"]
@@ -1339,8 +1463,19 @@ def supply(replies_json):
             _spent[m] = server.time.time()
         if r.get("status") == 200:
             text = _reply_text(r.get("text") or "")
-            if text is not None:
+            if text is not None and plan and r["key"] in plan["batches"]:
+                with _quick_engine():
+                    _tr_settle(plan, plan["batches"][r["key"]], text, r.get("model"))
+            elif text is not None:
                 _PREFETCH[r["key"]] = text
+        elif plan:
+            try:
+                msg = json.loads(r.get("text") or "")["error"]["message"]
+            except Exception:
+                msg = ""
+            plan["trouble"] = ("today's free Gemini allowance for your key is used up" if "PerDay" in (r.get("text") or "") else
+                               "Gemini is very busy just now" if r.get("status") in (0, 500, 502, 503, 504) else
+                               explain_gemini(r.get("status"), msg))
 
 
 def stand_in_answer(body_json):
@@ -1390,11 +1525,20 @@ def _stand_in_text(prompt, system, wait=True):
 def run_one_deferred():
     """Run the next job only (worker.js asks ahead for each job before it runs)."""
     if _DEFERRED:
+        plan = _tr_plan()
         job = _DEFERRED.pop(0)
+        if plan and not plan.get("broken") and (gemini_key() or TEST_VOICE):
+            _NO_ASK[0] = plan
         try:
-            job.target(*job.args, **job.kwargs)
+            if plan:
+                with _quick_engine():
+                    job.target(*job.args, **job.kwargs)
+            else:
+                job.target(*job.args, **job.kwargs)
         except Exception:                          # the job records its own failure
             pass
+        finally:
+            _NO_ASK[0] = None
     _PREFETCH.clear()
 
 

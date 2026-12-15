@@ -24,6 +24,13 @@ MODEL = MODELS[0]
 # free allowance, which keeps 3.5 Flash's (20 requests a day on 29 Nov 2026) for sorting pages, where judgement counts.
 COPYING = ("gemini-flash-lite-latest", "gemini-3.5-flash", "gemini-flash-latest")
 
+# Translating (15 Dec 2026). Google's free allowance is counted for each model (20 requests a day for most), and on a busy
+# evening some models refuse everything while others answer in seconds, so there are several; worker.js goes to whichever
+# is free, the better ones first. The short reading of the whole piece goes to the Lite ones, which have a larger allowance.
+TRANSLATING = ("gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.6-flash", "gemini-3.7-flash",
+               "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash", "gemini-flash-latest", "gemini-flash-lite-latest")
+BRIEFING = ("gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3-flash-preview", "gemini-3.5-flash", "gemini-flash-lite-latest")
+
 
 def model_order(models, spent, now, rest=900):
     """The models to try, in order: any whose free quota ran out in the last `rest` seconds left out (all of them, if
