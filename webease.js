@@ -25,7 +25,7 @@ document.head.appendChild(css);
 
 const lit = () => document.querySelector("#doc .s.now");
 function place() {                                 // just above the player at the foot of the screen
-  const dock = $("dock"), h = dock && !dock.classList.contains("hidden") ? dock.getBoundingClientRect() : null;
+  const picks = $("pickBar"), dock = picks && !picks.classList.contains("hidden") ? picks : $("dock"), h = dock && !dock.classList.contains("hidden") ? dock.getBoundingClientRect() : null;
   pill.style.bottom = (h && h.height ? innerHeight - h.top + 12 : 24) + "px";
 }
 function paint() {
@@ -49,7 +49,7 @@ window.webFollow = (e) => {                        // the page asks to show the 
 function moved(e) {
   if (!(playing || qpos >= 0)) return;
   const t = e.target;
-  if (t && t.closest && t.closest("dialog, .scrim, #np, #dock, #srcView, .webback")) return;   // sheets, the tray, the player
+  if (t && t.closest && t.closest("dialog, .scrim, #np, #dock, #srcView, .webback, .pickbar")) return;   // sheets, the tray, the player
   if (follow) { follow = false; paint(); }
   clearTimeout(settle);
   settle = setTimeout(caughtUp, 700);

@@ -54,18 +54,111 @@ window.webAnchor = anchor;
 
 const busy = () => (typeof WEB.busy === "function" ? WEB.busy() : 0);
 const waiting = () => (typeof window.webWaits === "function" ? window.webWaits() : 0);
-const needed = () => !!(playing || busy() || waiting());
+// 16 Dec 2026: another app's sound comes first. When YouTube (or a call) takes the sound, Android pauses everything here
+// by itself. The app did not notice: it still thought it was reading, and this quiet sound was started again every
+// second, which took the sound straight back from the other app. Now a pause nobody here asked for means "another app is
+// playing": the reading is paused, and nothing here makes a sound again until play is pressed, or until the listener is
+// back and gives the app something new to do.
+let yielded = false, holdUntil = 0;                // holdUntil: a moment to find out who paused it, before any restart
+window.webYielded = () => yielded;
+const needed = () => !yielded && !!(playing || busy() || waiting());
 let quietSince = 0, refused = "";
+function quietNow() { if (!anchor.paused) anchorPause(); quietSince = 0; }
+function giveWay(why) {
+  if (yielded) return;
+  yielded = true; note("another app took the sound (" + why + "): everything here is silent");
+  quietNow();
+  if (playing) pausePlayback("Paused, because another app or a call is using the sound. Press play to go on.");
+}
+// our own pauses and plays are marked, so the ones that come from the phone stand out
+const rawPause = player.pause.bind(player), rawPlay = player.play.bind(player);
+const rawAnchorPause = anchor.pause.bind(anchor);
+let ourPause = 0, ourPlay = 0, ourAnchorPause = 0;        // when; an event can be lost when the next clip is loaded, so each counts for a moment only
+const fresh = (t) => Date.now() - t < 1500;
+player.pause = function () { if (!player.paused) ourPause = Date.now(); return rawPause(); };
+player.play = function () { if (player.paused) ourPlay = Date.now(); if (playing) yielded = false; return rawPlay(); };
+function anchorPause() { ourAnchorPause = Date.now(); rawAnchorPause(); }
+player.addEventListener("pause", () => {
+  const ours = fresh(ourPause); ourPause = 0;
+  if (ours || player.ended || !playing) return;    // asked for here, or a clip that came to its end
+  const src = player.src;
+  holdUntil = Date.now() + 1500;
+  setTimeout(() => { if (playing && player.paused && !player.ended && player.src === src && !player.error) giveWay("reading"); }, 250);
+});
+anchor.addEventListener("pause", () => {
+  const ours = fresh(ourAnchorPause); ourAnchorPause = 0;
+  if (ours) return;
+  holdUntil = Date.now() + 1500;
+  setTimeout(() => { if (anchor.paused && !(playing && !player.paused)) giveWay("keep-alive sound"); }, 600);
+});
+// After a call, Android starts again what it had paused: then the reading simply goes on.
+player.addEventListener("play", () => {
+  const ours = fresh(ourPlay); ourPlay = 0;
+  if (ours || playing || qpos < 0) return;
+  note("the phone gave the sound back"); yielded = false; pausedAt = 0;
+  if (window.webOnHum && window.webOnHum()) { playCurrent(); return; }
+  playing = true; setIcon("pause"); musicResume(); say("Reading.");
+});
+// back in the app and giving it something new to do (a tap, then work begins): it may keep the phone awake again
+let tappedAt = 0;
+document.addEventListener("pointerdown", () => { tappedAt = Date.now(); }, { capture: true, passive: true });
+
+// ------------------------------------------------------------------ pausing is silent at once; a long pause steps back
+let pausedAt = 0;
+const pagePause = pausePlayback;
+pausePlayback = function () {                      // eslint-disable-line no-global-assign
+  const was = playing, out = pagePause.apply(this, arguments);
+  if (was) pausedAt = Date.now();
+  if (window.webNoRetry) window.webNoRetry();
+  if (window.webWoke) window.webWoke();            // waiting for the next part: its quiet sound stops too
+  // a fade is made of small timed steps, and a page out of sight gets one step a second: the music went on for 15 seconds
+  if (document.hidden || yielded) music.el.forEach((a) => { if (!a.paused) { clearInterval(a._t); a.pause(); } });
+  if (!busy() && !waiting()) quietNow();
+  return out;
+};
+const STEP1 = 3 * 60000, STEP2 = 15 * 60000;       // away this long: from the start of the sentence, or one sentence earlier
+function stepBack(n) {                             // true when it has started the reading itself
+  let pos = qpos, k;
+  const same = (p) => p >= 0 && flat[queue[p]].article === flat[queue[qpos]].article;
+  if (interlude) {                                 // paused in the quiet between two paragraphs: the next one has not begun
+    if (!n || !same(qpos - 1)) return false;
+    pos = qpos - 1; k = flat[queue[pos]].els.length - 1;
+  } else {
+    if (playerUnit !== queue[qpos] || !player.duration || !isFinite(player.duration) || player.ended) return false;
+    k = sentNow() - n;
+    if (k < 0 && same(pos - 1)) { pos--; k = flat[queue[pos]].els.length - 1; }
+    k = Math.max(0, k);
+  }
+  const f = flat[queue[pos]], at = sentStarts(f)[k];
+  if (pos === qpos) { player.currentTime = Math.max(0.01, at * player.duration); litSentence(k); return false; }
+  qpos = pos; pendingFrac = at; sigAllowed = false; playCurrent();
+  return true;
+}
+const pageResume = resumePlayback;
+resumePlayback = function () {                     // eslint-disable-line no-global-assign
+  const away = pausedAt ? Date.now() - pausedAt : 0;
+  pausedAt = 0; yielded = false;
+  if (qpos >= 0 && window.webOnHum && window.webOnHum()) return playCurrent();     // paused while it was still being made
+  if (qpos >= 0 && away >= STEP1 && stepBack(away >= STEP2 ? 1 : 0)) return undefined;
+  return pageResume.apply(this, arguments);
+};
+player.addEventListener("seeking", () => { if (!playing) pausedAt = 0; });         // a place was chosen while paused: stay there
+const pageSeek = seekSentence;
+seekSentence = function () { pausedAt = 0; return pageSeek.apply(this, arguments); };      // eslint-disable-line no-global-assign
+window.webPausedFor = (ms) => { pausedAt = Date.now() - ms; };                     // for tests
+
 function sync() {
+  if (yielded && !document.hidden && busy() && Date.now() - tappedAt < 4000) yielded = false;
   if (needed()) {
     quietSince = 0;
+    if (Date.now() < holdUntil) return;
     if (anchor.paused) {
       anchor.play().then(() => { if (refused) note("keep-alive sound started after all"); refused = ""; note("keep-alive sound on"); })
         .catch((e) => { const why = (e && e.name) || "refused"; if (why !== refused) note("keep-alive sound refused: " + why); refused = why; });
     }
   } else if (!anchor.paused) {
     if (!quietSince) quietSince = Date.now();
-    else if (Date.now() - quietSince > 4000) { anchor.pause(); quietSince = 0; note("keep-alive sound off (nothing to do)"); }
+    else if (Date.now() - quietSince > 4000) { quietNow(); note("keep-alive sound off (nothing to do)"); }
   }
 }
 setInterval(sync, 1000);

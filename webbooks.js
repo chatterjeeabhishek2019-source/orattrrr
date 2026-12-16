@@ -26,6 +26,7 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} },
 };
 function docKey(d) {                                // the same document opened again gets the same key
+  if (d.baseKey) return d.baseKey;                   // something was added to it: still the same document (webadd.js)
   if (d.fullKey) return d.fullKey;                   // chapters chosen from a book: the book's own key (webchap.js)
   const text = d.title + "|" + d.paras.length + "|" + d.paras.slice(0, 12).map((p) => p.sentences.join(" ")).join(" ").slice(0, 600);
   let h = 2166136261;
@@ -281,6 +282,7 @@ async function renderShelf() {
     x.onclick = () => { if (confirm("Take “" + it.title + "” off the bookshelf? Its bookmarks stay, in case you open it again.")) shelfRemove(it.key); };
     wrap.append(b, x); box.appendChild(wrap);
   }
+  fitHero();                                       // the front page scrolls when the shelf does not fit on it
 }
 async function shelfOpen(k) {
   const it = await shelfGet(k); if (!it) return renderShelf();
@@ -321,7 +323,8 @@ const saveSheet = sheetBox("saveSheet", "Save the audio");
 let saving = null;
 function chosenUnits() {
   const ticked = new Set(boxes().filter((b) => b.checked).map((b) => +b.dataset.para));
-  const idx = flat.map((f, i) => (!ticked.size || ticked.has(f.para) ? i : -1)).filter((i) => i >= 0);
+  let idx = flat.map((f, i) => (!ticked.size || ticked.has(f.para) ? i : -1)).filter((i) => i >= 0);
+  if (ticked.size && window.webPickOrder) idx = window.webPickOrder(idx);      // in the order they were picked (webpick.js)
   return { idx: idx.filter((i) => !isHeld(flat[i])), held: idx.some((i) => isHeld(flat[i])), ticked: ticked.size > 0 };
 }
 function openSave() {
@@ -574,5 +577,11 @@ async function makeFiles(groups) {
   if (saving === mine) { paintSaving(); if (!saveSheet.classList.contains("open")) say(mine.message, mine.failed); }
 }
 // for webmore.js (13 Dec 2026 b): listening with no signal uses the document's key, the ticks and the bookshelf
-window.WEBBOOKS = { key: () => key, chosenUnits, sheetBox, onShelf: () => onShelf, shelfAdd: () => shelfAdd(), docKey, slim };
+// paragraphs were put in (webadd.js): `first` at the very start, then `count` before paragraph `at`; bookmarks move along
+function shiftPlaces(first, at, count) {
+  const to = (pi) => { const n = pi + first; return n >= at ? n + count : n; };
+  const all = store.get(PLACES, {}); if (all[key]) { all[key].pi = to(all[key].pi); store.set(PLACES, all); }
+  const list = marksHere(); if (list.length) setMarks(list.map((m) => Object.assign({}, m, { pi: to(m.pi) })));
+}
+window.WEBBOOKS = { shift: shiftPlaces, key: () => key, chosenUnits, sheetBox, onShelf: () => onShelf, shelfAdd: () => shelfAdd(), docKey, slim };
 })();

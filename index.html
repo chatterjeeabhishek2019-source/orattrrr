@@ -889,6 +889,72 @@
 #contentsList li.boxitem { margin-left: 22px; }
 #contentsList li.boxitem button > b { color: var(--gold); }
 #contentsList li.boxitem button { font-size: .92em; }
+
+/* 16 Dec 2026: the front page scrolls when it holds more than one screen (fitHero adds "roomy") */
+html.locked.roomy { overflow: auto; height: auto; }
+html.locked.roomy body { overflow: visible; height: auto; min-height: 100svh; }
+html.locked.roomy #details { display: none; }
+html.roomy .hero { height: auto; min-height: calc(100svh - var(--hh)); grid-template-rows: auto auto; align-content: space-between; overflow: visible; }
+html.roomy .hero .foot { margin-top: 34px; }
+html.roomy .stage > .recent { margin-top: 34px; }
+/* the bookshelf's rows: one line each, with the × in the row rather than in a box of its own */
+#shelf .rl { gap: 0; }
+#shelf .shelfitem { align-items: center; border-bottom: var(--hair) solid var(--line); }
+#shelf .shelfitem > button { border: 0; }
+#shelf .shelfitem > button.markdel { height: 48px; }
+
+/* 16 Dec 2026: picking articles (webpick.js) */
+#contentsList .hidden { display: none !important; }
+.picks #contentsList li { display: grid; grid-template-columns: 46px minmax(0, 1fr) 46px; gap: 0 6px; align-items: center; padding: 4px 0 8px; margin-left: 0; }
+.picks #contentsList li.boxitem { padding-left: 18px; }
+.picks #contentsList .cbox { display: none; }
+.picks #contentsList li button.artgo { grid-column: 2; grid-row: 1; padding: 11px 0 4px; min-height: 44px; }
+.picks #contentsList li button.artgo:hover { transform: none; }
+#contentsList li button.pickc { grid-column: 1; grid-row: 1 / span 2; width: 46px; height: 46px; padding: 0; display: grid; grid-template-columns: none; place-items: center; place-self: center; transform: none; }
+#contentsList .pickc span { width: 28px; height: 28px; border-radius: 50%; border: 1.5px solid var(--line2); display: grid; place-items: center; font: 600 14px/1 var(--ui); color: var(--solid-ink); transition: background .2s, border-color .2s; }
+#contentsList .pickc.on span { background: var(--ink); border-color: var(--ink); }
+#contentsList .pickc.part span { background: none; color: var(--ink); border-color: var(--ink); border-style: dashed; }
+#contentsList li button.pickgo { grid-column: 3; grid-row: 1 / span 2; width: 44px; height: 44px; padding: 0; display: grid; grid-template-columns: none; place-items: center; place-self: center; border: var(--hair) solid var(--line2); border-radius: 50%; transform: none; }
+#contentsList li button.pickgo:hover { border-color: var(--ink); transform: none; }
+#contentsList .pickgo .i { width: 18px; height: 18px; margin-left: 2px; }
+.pickfoot { grid-column: 2; grid-row: 2; display: flex; align-items: center; flex-wrap: wrap; gap: 2px 12px; padding-left: 38px; font: var(--capw) calc(var(--cap) - .5px)/1.2 var(--ui); letter-spacing: .12em; text-transform: uppercase; color: var(--soft); }
+.picklang { color: var(--gold); } .picklang:empty { display: none; }
+.pickfoot .plctl { padding: 0; margin-left: auto; gap: 4px; }
+#contentsList li .pickfoot .plmove { width: 38px; height: 38px; display: grid; grid-template-columns: none; place-items: center; }
+body.waiting #contentsList li > button.pickc, body.waiting #contentsList li > button.artgo { opacity: 1; }
+.btn.pickmore { width: 100%; margin: 12px 0 4px; } .btn.pickmore.hidden { display: none; }
+@media (max-width: 720px) {
+  .picks #contentsList { display: block; overflow: visible; margin: 0; padding: 0; }
+  .picks #contentsList li { border: 0; border-bottom: var(--hair) solid var(--line); scroll-snap-align: none; }
+}
+@media (hover: none), (max-width: 720px) {
+  .para { grid-template-columns: 40px 1fr; }
+  .para .box { width: 24px; height: 24px; margin-top: calc(var(--doc-size) * .22); }
+  .para.headline .box { width: 28px; height: 28px; }
+}
+.arthead .trbtn { margin-left: 0; display: inline-flex; align-items: center; gap: 8px; min-height: 42px; }
+.arthead .trbtn .spin { display: none; width: 13px; height: 13px; } .arthead .trbtn.busy .spin { display: inline-block; }
+.pickbar { position: fixed; z-index: 29; left: 50%; transform: translateX(-50%); bottom: calc(var(--dockh, 0px) + 10px); width: min(620px, calc(100vw - 20px)); display: flex; align-items: center; gap: 8px;
+  padding: 8px 8px 8px 4px; background: var(--ink); color: var(--solid-ink); box-shadow: 0 8px 30px rgba(0, 0, 0, .28); }
+.pickbar.hidden, .pickbar .hidden { display: none; }
+.pickbar button { border: 0; background: none; color: inherit; min-height: 46px; font: var(--capw) var(--cap)/1 var(--ui); letter-spacing: .12em; text-transform: uppercase; cursor: pointer; }
+.pickbar .pclr { flex: none; width: 40px; font: 400 24px/1 var(--ui); }
+.pickbar .pw { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.pickbar .pn { font: 400 18px/1.1 var(--display); white-space: nowrap; }
+.pickbar .pm { font: 400 12.5px/1.2 var(--ui); opacity: .8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pickbar .pt { padding: 0 10px; border: 1px solid color-mix(in srgb, var(--solid-ink) 45%, transparent); }
+.pickbar .pgo { display: inline-flex; align-items: center; gap: 6px; padding: 0 14px 0 10px; background: var(--solid-ink); color: var(--ink); }
+.pickbar .pgo .i { width: 18px; height: 18px; }
+body.picking.arrived { padding-bottom: calc(var(--dockh, 0px) + 90px); }
+.picks #contentsList li button.artgo { grid-template-columns: 24px 1fr; } .picks #contentsList li button.artgo b { font-size: 17px; }
+.pickfoot { padding-left: 28px; min-height: 22px; flex-wrap: nowrap; } .pickfoot .pickmeta { white-space: nowrap; }
+@media (max-width: 720px) { .arthead { gap: 10px; } .arthead .chip { flex: 1 0 100%; } .arthead .btn { margin-left: 0; min-height: 42px; padding: 0 12px; letter-spacing: .1em; } .arthead .seeph { margin-left: 0; } }
+
+/* 16 Dec 2026: adding a photo or scan (webadd.js) */
+.btn.addscan { margin: 14px 0 0; } .btn.addscan.hidden { display: none; } #addScanEnd { display: block; width: 100%; margin: 40px 0 10px; } #addScanEnd.hidden { display: none; }
+.addbox .addrow { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-width: 0; } .addbox .addrow > span { flex: 1 1 220px; overflow-wrap: anywhere; } .addbox .btn { font-style: normal; }
+.addbox.hidden { display: none; }
+.pickfoot { grid-column: 2 / span 2; flex-wrap: wrap; } #contentsList li button.pickgo { grid-row: 1; align-self: center; }
 </style>
 </head>
 <body>
@@ -1390,8 +1456,16 @@ const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 function fitHero() {
   const hero = document.getElementById("hero"), stage = hero && hero.querySelector(".stage");
   if (!stage || !hero.offsetHeight) return;
+  // With a bookshelf (or many recent pieces) it cannot fit one screen: then it simply scrolls, with nothing left out.
+  const foot = hero.querySelector(".foot"), fits = () => stage.scrollHeight <= stage.clientHeight + 1;
+  if (root.classList.contains("roomy")) {
+    const last = [...stage.children].filter((c) => c.offsetHeight).pop(), top = stage.getBoundingClientRect().top;
+    if (last && last.getBoundingClientRect().bottom - top + foot.offsetHeight > innerHeight - $("top").offsetHeight - 4) return;
+    root.classList.remove("roomy");
+  }
   hero.classList.remove("fit1", "fit2", "fit3");
-  for (let k = 1; k <= 3 && stage.scrollHeight > stage.clientHeight + 1; k++) hero.classList.add("fit" + k);
+  for (let k = 1; k <= 3 && !fits(); k++) hero.classList.add("fit" + k);
+  if (!fits()) { hero.classList.remove("fit1", "fit2", "fit3"); root.classList.add("roomy"); }
 }
 addEventListener("resize", fitHero);
 if (window.ResizeObserver) { const ro = new ResizeObserver(() => requestAnimationFrame(fitHero)); ["drop", "recent", "heroMsg"].forEach((id) => { const el = document.getElementById(id); if (el) ro.observe(el); }); }
@@ -1698,15 +1772,15 @@ const groupOfDoc = (d, url) => ({ title: d.title, url: url || "", sensitive: d.s
 // Take the groups back out of the open document (so hand edits survive a reorder). A lone page has no articles yet.
 function groupsOfOpen(d) {
   if (!(d.articles || []).length) return [groupOfDoc(d, d.links && d.links[0])];
-  return d.articles.map((a, i) => ({ title: a.title, url: (d.links || [])[i] || "", sensitive: a.sensitive || { names: 0, numbers: 0 }, notes: a.notes || [],
+  return d.articles.map((a, i) => ({ art: a, title: a.title, url: (d.links || [])[i] || "", sensitive: a.sensitive || { names: 0, numbers: 0 }, notes: a.notes || [],
     paras: d.paras.filter((p) => p.article === i).map((p) => Object.assign({}, p)) }));
 }
 function assembleWeb(groups, failed, base) {
   const out = Object.assign({}, base || {}, { source: "web", pages: [1], articles: [], paras: [], links: [], notes: [], failed: failed.slice(), sensitive: { names: 0, numbers: 0 } });
-  out.title = groups.length === 1 ? groups[0].title : groups.length + " web pages";
+  out.title = groups.length === 1 ? groups[0].title : groups.length + (out.added ? " articles" : " web pages");
   groups.forEach((g, i) => {
-    out.articles.push({ title: g.title, page: 1, sensitive: g.sensitive, notes: g.notes }); out.links.push(g.url);
-    for (const p of g.paras) out.paras.push(Object.assign({}, p, { page: 1, article: i }));
+    out.articles.push(Object.assign({}, g.art || {}, { title: g.title, page: g.art && out.added ? g.art.page : 1, sensitive: g.sensitive, notes: g.notes })); out.links.push(g.url);
+    for (const p of g.paras) out.paras.push(Object.assign({}, p, { page: out.added ? p.page || 1 : 1, article: i }));
     for (const n of g.notes) if (!out.notes.includes(n)) out.notes.push(n);
     out.sensitive.names += g.sensitive.names || 0; out.sensitive.numbers += g.sensitive.numbers || 0;
   });
@@ -2334,11 +2408,11 @@ $("readSelection").onclick = () => { const s = selectedSentences(); window.getSe
 // ---------------------------------------------------------------- playback
 function audioKey(i) {
   const f = flat[i], announce = headlinesMode && f.headline;
-  return [i, privacy, speaker(), $("brainToggle").checked, S.pace, announce, readLang(), paceFor(f), S.expressive !== false].join("|");
+  return [i, privacy, speaker(), $("brainToggle").checked, S.pace, announce, readLang(i), paceFor(f), S.expressive !== false].join("|");
 }
 function fetchAudio(i) {
   const brainOn = $("brainToggle").checked;
-  const f = flat[i], lang = readLang(), announce = headlinesMode && f.headline;
+  const f = flat[i], lang = readLang(i), announce = headlinesMode && f.headline;
   const words = lang ? { sentences: unitSentences(f), announce: announce ? f.article + 1 : null }
     : { text: announce ? "Article " + (f.article + 1) + ". " + f.text : f.text };
   const rate = paceFor(f);
@@ -3627,7 +3701,7 @@ $("narrate").addEventListener("change", () => { privSum(); npUpdate(); });
 
 // --- Now playing
 let npUnit = -1, npWords = [], npRaf = 0, npTitleNow = "";
-const kindOf = (d) => (d.photo || (d.parts || []).some((x) => x.photo) ? "Photographed page" : d.source === "web" ? "Web page" : ({ text: "Pasted text", link: "Web page", photo: "Photographed page" })[pendingKind] || "Document");
+const kindOf = (d) => (d.photo || (d.source !== "web" && (d.parts || []).some((x) => x.photo)) ? "Photographed page" : d.source === "web" ? "Web page" : ({ text: "Pasted text", link: "Web page", photo: "Photographed page" })[pendingKind] || "Document");
 let shown = (f) => f.els.map((e) => e.textContent.trim()).join(" ").replace(/\s+/g, " ");
 function npOpen() { if (!doc) return; body.classList.add("np-open"); npUpdate(); }
 function npClose() { body.classList.remove("np-open"); }
@@ -3757,5 +3831,7 @@ refreshState(true);
 <script src="webchap.js"></script>
 <script src="webawake.js"></script>
 <script src="webease.js"></script>
+<script src="webpick.js"></script>
+<script src="webadd.js"></script>
 </body>
 </html>

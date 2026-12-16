@@ -29,6 +29,10 @@ const waits = new Set();                           // why the page is waiting: "
 const onKeep = () => player.src === KEEP;
 function keepAwake(why) {
   waits.add(why);
+  // 16 Dec 2026: with a reading open (even paused), work in the background must not take over its player: that lost the
+  // place, and pressing play then played the hum. The separate long sound (webawake.js) keeps the phone awake instead.
+  if (why !== "clip" && qpos >= 0) return;
+  if (!playing && window.webYielded && window.webYielded()) return;      // another app is playing: stay silent
   if (onKeep() && !player.paused) return;
   if (interlude || (!player.paused && !player.ended && player.src)) return;      // something real is playing
   playerUnit = -1;                                 // the hum is no part of the reading: highlights and seeking ignore it
@@ -39,6 +43,7 @@ function letSleep(why) {
   waits.delete(why);
   if (!waits.size && onKeep()) { player.pause(); player.loop = false; }
 }
+window.webOnHum = onKeep;
 window.webWait = () => keepAwake("clip");
 window.webWaits = () => waits.size;               // webawake.js: the long quiet sound plays while anything waits
 window.webWoke = () => { waits.delete("clip"); player.loop = false; if (onKeep() && !waits.size) player.pause(); };
@@ -83,9 +88,10 @@ window.webLater = function (e, mine) {
   say("Waiting for the connection; the reading goes on by itself.", true);
   return true;
 };
+window.webNoRetry = () => { if (retry) clearTimeout(retry.timer); retry = null; };     // paused: nothing starts again by itself
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) return;
-  if (retry && qpos >= 0 && !playing) { clearTimeout(retry.timer); retry = null; failedKeys.clear(); playCurrent(); }
+  if (retry && qpos >= 0 && playing) { clearTimeout(retry.timer); retry = null; failedKeys.clear(); playCurrent(); }
   else if (qpos >= 0 && playing) { failedKeys.clear(); window.webAhead(); }
   if (trWork.stalled) { trWork.stalled = false; pumpTranslation(); }
 });
@@ -143,12 +149,71 @@ function T(lang) {
 const isReady = (k, t = tr) => !!t && readySentences(k).every((s) => (t.store.get(s) || {}).ok);
 const failedOf = (k, t = tr) => !!t && t.tried.has(k) && !isReady(k, t);
 
-// the language being heard: the one the reading under way started in, else the one chosen
-let heard = null;                                  // { lang, queue }
-window.webHeard = () => { heard = { lang: narrate(), queue }; };
+// 16 Dec 2026: an article can have a language of its own (its Translate button); the others stay as they are. `own`
+// holds those, by the article's words rather than its number, so moving or adding articles does not mix them up.
+// Choosing a language for the whole page ("Show and read in") puts them all back under that one choice.
+const own = new Map();                             // article's words -> language ("" = as printed)
+let idDoc = null, ids = [];
+function idOf(k) {
+  if (k === "all" || !doc || !doc.articles) return "all";
+  if (idDoc !== doc) { ids = idsIn(doc); idDoc = doc; }
+  return ids[k];
+}
+function idsIn(d) {
+  const out = (d.articles || []).map((a) => a.title + "|"), seen = new Set();
+  d.paras.forEach((p) => { if (p.article == null || p.headline || seen.has(p.article)) return; seen.add(p.article); out[p.article] += String(p.sentences[0] || "").slice(0, 80); });
+  return out;
+}
+const isOwn = (k) => own.size > 0 && own.has(idOf(k));
+const langOf = (k) => (isOwn(k) ? own.get(idOf(k)) : narrate());             // the language article k is shown in
+const shownT = (k) => (isOwn(k) ? T(own.get(idOf(k))) : tr);
+const followers = () => allKeys().filter((k) => !isOwn(k));                    // the articles under the page's own choice
+
+// the language being heard: the one the reading under way started in, else the one shown
+let heard = null;                                  // { lang, queue, map: article -> language, where it is not `lang` }
+window.webHeard = () => { heard = { lang: narrate(), queue, map: new Map(own.size ? allKeys().filter(isOwn).map((k) => [k, langOf(k)]) : []) }; };
 const hearing = () => !!heard && heard.queue === queue && qpos >= 0 && queue.length > 0;
-readLang = function () { return hearing() ? heard.lang : narrate(); };      // eslint-disable-line no-global-assign
-const heardT = () => (hearing() ? T(heard.lang) : null);
+const hearOf = (k) => (!hearing() ? langOf(k) : heard.map.has(k) ? heard.map.get(k) : heard.lang);
+const keyNow = () => (hearing() && flat[queue[qpos]] ? artKey(flat[queue[qpos]]) : null);
+readLang = function (i) {                          // eslint-disable-line no-global-assign
+  const f = i != null ? flat[i] : hearing() ? flat[queue[qpos]] : null;
+  return f ? hearOf(artKey(f)) : narrate();
+};
+const heardT = () => (hearing() && flat[queue[qpos]] ? T(hearOf(keyNow())) : null);
+function askOwn() { allKeys().forEach((k) => { if (isOwn(k) && own.get(idOf(k))) wanted([k], false, shownT(k)); }); }
+function setOwn(k, lang) {                         // one article into a language ("" = as printed); the rest stay
+  if (lang === narrate()) own.delete(idOf(k)); else own.set(idOf(k), lang);      // the page's own choice again
+  // a reading under way keeps its language in the article being read; those still to come are read as they are now shown
+  if (hearing() && k !== keyNow()) heard.map.set(k, lang);
+  const t = T(lang);
+  if (t) { t.tried.delete(k); wanted([k], true, t); }
+  paint(); statusBox(); scrubPaint(true);
+}
+const told = () => { if (window.webArtPaint) window.webArtPaint(); };
+window.webTr = {
+  // the page is drawn again while something is read (a scan was added): the reading keeps its languages
+  holdHeard() { const h = hearing() ? { lang: heard.lang, map: new Map(heard.map) } : null; return (to) => { heard = h ? { lang: h.lang, queue, map: new Map([...h.map].map(([k, l]) => [to(k), l])) } : null; }; },
+  langOf, setOwn, hearOf, keyNow, ids: () => { idOf(0); return ids.slice(); }, name: (l) => nameOf(l),
+  state(k) {                                       // for an article's Translate button
+    const lang = langOf(k), t = shownT(k);
+    if (!lang) return { lang, state: "" };
+    if (isReady(k, t)) return { lang, state: "ready" };
+    if (trWork.current && trWork.current.t === t && trWork.current.ks.includes(k)) return { lang, state: "working" };
+    if (t && t.queue.includes(k)) return { lang, state: "working" };
+    if (failedOf(k, t)) return { lang, state: "failed", why: t.error || "some sentences could not be translated" };
+    return { lang, state: "later" };               // translated when it is played
+  },
+};
+const pageShow = show;
+show = function (d, how) {                         // eslint-disable-line no-global-assign
+  const before = ids; idDoc = null;
+  if (!(how && how.keep)) own.clear();             // another document
+  else if (own.size) {                             // its words were corrected: an article in the same place is the same one
+    const now = idsIn(d);
+    if (now.length === before.length) before.forEach((id, n) => { if (own.has(id) && !now.includes(id) && !before.includes(now[n])) { own.set(now[n], own.get(id)); own.delete(id); } });
+  }
+  return pageShow.apply(this, arguments);
+};
 
 trReady = function () {                            // eslint-disable-line no-global-assign
   return !narrate() || !!(tr && tr.lang === narrate() && tr.privacy === privacy && tr.state !== "waiting");
@@ -167,6 +232,7 @@ function wanted(keys, first, t = tr) {             // add to what is to be trans
     if (at >= 0) t.queue.splice(at, 1);
     if (first) t.queue.unshift(k); else t.queue.push(k);
   });
+  told();
   pumpTranslation();
 }
 function halt(t) {                                 // stop translating into this language (nothing the reading needs)
@@ -203,7 +269,9 @@ function nextWork() {                              // what the reading needs fir
 }
 
 const TOGETHER = 450;                             // sentences translated in one go
+let afterProof = null;
 async function pumpTranslation() {
+  if (proofreading) { clearTimeout(afterProof); afterProof = setTimeout(pumpTranslation, 1500); return; }     // the words may still change
   if (trWork.busy || (tr && tr.state === "waiting")) return;
   const mine = trToken;
   trWork.busy = true;
@@ -221,9 +289,9 @@ async function pumpTranslation() {
         ks.push(t.queue.shift()); ask = ask.concat(more);
       }
       trWork.current = { t, ks }; t.halt = false;
-      ask = [...new Set(ask.concat(t.titlesDone ? [] : titleSentences().filter((s) => !(t.store.get(s) || {}).ok)))];
+      ask = [...new Set(ask.concat(t.titlesDone || t !== tr ? [] : titleSentences().filter((s) => !(t.store.get(s) || {}).ok)))];
       const what = () => "Translating " + (ks.length > 1 ? ks.length + " " + word(ks.length) : keyName(k)) + " into " + nameOf(t.lang) + (t !== tr && t === heardT() ? ", for the reading under way" : "");
-      keepAwake("translate");
+      keepAwake("translate"); told();
       statusBox(trWork.message = what() + "…");
       let error = "";
       try {
@@ -236,7 +304,7 @@ async function pumpTranslation() {
         if (mine !== trToken) return;
         if (!got) { t.job = null; trWork.current = null; continue; }            // given up: the language was put aside
         got.forEach((r, i) => t.store.set(ask[i], r));
-        t.titlesDone = true;
+        if (t === tr) t.titlesDone = true;
       } catch (e) {
         error = e.message;
         if (document.hidden && /answer|reached|connection|time/i.test(error)) {     // held back by a locked phone: again later
@@ -246,11 +314,11 @@ async function pumpTranslation() {
       }
       if (mine !== trToken) return;
       t.job = null; t.error = error; ks.forEach((x) => t.tried.add(x)); trWork.current = null;
-      if (t === tr) paint();
+      paint();
       settleWaiters();
     }
   } finally {
-    if (mine === trToken) { trWork.busy = false; trWork.current = null; trWork.message = ""; letSleep("translate"); statusBox(); settleWaiters(); }
+    if (mine === trToken) { trWork.busy = false; trWork.current = null; trWork.message = ""; letSleep("translate"); statusBox(); settleWaiters(); told(); }
   }
 }
 
@@ -259,15 +327,21 @@ function statusBox(working) {                      // the box above the text: wh
   if (!working && trWork.busy && trWork.message) working = trWork.message;      // still at work: say so
   const h = heardT(), apart = hearing() && heard.lang !== narrate();
   const along = apart ? " The reading under way goes on in " + nameOf(heard.lang) + "; " + (narrate() ? nameOf(narrate()) : "English") + " is heard from the next time you press play." : "";
+  const lost = allKeys().filter((k) => isOwn(k) && failedOf(k, shownT(k)));          // an article's own Translate that failed
   if (!tr) {
     if (working) return langBox(working, "", []);
+    if (lost.length) {
+      const t = shownT(lost[0]);
+      return langBox((lost.length === 1 ? keyName(lost[0]).replace(/^./, (c) => c.toUpperCase()) : lost.length + " " + word(lost.length)) + " could not be translated into " + nameOf(t.lang)
+        + (t.error ? ": " + t.error.replace(/\.?\s*$/, ".") : ". The sentences are marked below with the reason."), "fail", [["Try again", () => lost.forEach((k) => wanted([k], true, shownT(k))), true]]);
+    }
     return langBox(along.trim(), along ? "done" : "", []);
   }
-  const keys = allKeys(), done = keys.filter((k) => isReady(k)), failed = keys.filter((k) => failedOf(k));
+  const keys = followers(), done = keys.filter((k) => isReady(k)), failed = keys.filter((k) => failedOf(k));
   const buttons = [];
   if (failed.length) buttons.push(["Try again", () => wanted(failed, true), true]);
   if (several() && done.length < keys.length) {
-    const t = tickedKeys().filter((k) => !isReady(k));
+    const t = tickedKeys().filter((k) => !isOwn(k) && !isReady(k));
     if (t.length) buttons.push(["Translate ticked (" + t.length + ")", () => wanted(t, false), !failed.length]);
     buttons.push(["Translate all", () => wanted(keys.filter((k) => !isReady(k)), false)]);
   }
@@ -296,6 +370,7 @@ showLanguage = async function () {                 // eslint-disable-line no-glo
   letSleep("translate");
   if (!doc || !lang || !privacy || privacy === "private") {
     tr = null; langBox(""); paint(); gate();
+    if (doc && privacy && privacy !== "private") askOwn();
     waiters.splice(0).forEach((w) => w.reject(new Error("The text can no longer be read in " + nameOf(w.lang) + ".")));
     return;
   }
@@ -306,6 +381,7 @@ showLanguage = async function () {                 // eslint-disable-line no-glo
   }
   paint(); gate();
   if (mine !== trToken) return;
+  askOwn();
   waiters.forEach((w) => { const t = T(w.lang); if (t) wanted([w.k], true, t); });       // the reading under way goes on
   if (!several()) wanted(allKeys(), false);       // one article: translated whole, as before
   else {
@@ -321,10 +397,11 @@ showLanguage = async function () {                 // eslint-disable-line no-glo
 // language is heard from the next time play is pressed on something.
 $("narrate").onchange = () => {
   const going = hearing();
+  own.clear();                                     // one choice for the whole page
   if (!going) stop();
   sampler.pause(); $("overview").classList.add("hidden"); overviewText = [];
   const lang = narrate();
-  if (tr && tr.lang !== lang) halt(tr);
+  for (const t of books.values()) if (t.lang !== lang) halt(t);
   if (!doc || !lang || !privacy || privacy === "private") {
     tr = null; paint(); gate(); statusBox();
     if (!going) say("Showing the text as written. Pick what to read.");
@@ -340,7 +417,7 @@ $("narrate").onchange = () => {
   if (!several()) wanted(allKeys(), false);
   else {
     const now = going ? artKey(flat[queue[qpos]]) : null;
-    if (now != null && heard.lang !== lang) wanted([now], true);        // the article being read, on screen at once
+    if (now != null && hearOf(now) !== lang) wanted([now], true);        // the article being read, on screen at once
     const t = tickedKeys();
     if (t.length && t.length < allKeys().length) wanted(t, false);
     statusBox();
@@ -353,23 +430,35 @@ $("narrate").onchange = () => {
 // What is played is translated first (the first article to be read before anything else); the reading waits for it.
 const pageStart = start;
 start = function (list, at, headlines) {           // eslint-disable-line no-global-assign
-  if (narrate() && tr && tr.state === "done" && list && list.length) {
+  failedKeys.clear();
+  if (list && list.length) {
     const from = at != null && list.indexOf(at) >= 0 ? list.indexOf(at) : 0;
-    const keys = keysOf(list.slice(from)).concat(keysOf(list.slice(0, from)));
-    if (!isReady(keys[0])) wanted(keys.slice(0, 1), true);      // the ones after it are asked for as the reading nears them
+    const k = artKey(flat[list[from]]), t = langOf(k) ? shownT(k) : null;
+    if (t && t.state === "done" && !isReady(k, t)) wanted([k], true, t);      // the ones after it are asked for as the reading nears them
   }
   const out = pageStart(list, at, headlines);
   setTimeout(() => statusBox(), 0);
   return out;
 };
 const pageFetch = fetchAudio;
-fetchAudio = function (i) {                        // eslint-disable-line no-global-assign
-  const f = flat[i], lang = readLang(), t = T(lang);
-  if (!lang || !t || !f || isReady(artKey(f), t)) return pageFetch(i);
+const redone = new Set();                          // parts whose translation was asked for a second time
+function flowFetch(i) {
+  const f = flat[i], lang = readLang(i), t = T(lang);
+  if (!lang || !t || !f) return pageFetch(i);
+  if (isReady(artKey(f), t)) {
+    if (t === tr) return pageFetch(i);
+    return pageFetch(i).catch((e) => {             // the engine no longer has an article's own translation: once more
+      const once = idOf(artKey(f)) + lang;
+      if (e.code !== "needs_translation" || redone.has(once)) throw e;
+      redone.add(once); sentencesOf(artKey(f)).forEach((s) => t.store.delete(s));
+      return flowFetch(i);
+    });
+  }
   const k = artKey(f);
   if (qpos >= 0 && queue[qpos] === i) { keepAwake("clip"); say("Translating " + keyName(k) + " into " + nameOf(lang) + " first…"); }
-  return whenReady(k, lang).then(() => pageFetch(i));
-};
+  return whenReady(k, lang).then(() => flowFetch(i));
+}
+fetchAudio = flowFetch;                            // eslint-disable-line no-global-assign
 const pageFinish = finish;
 finish = function () {                             // eslint-disable-line no-global-assign
   const was = hearing() && heard.lang !== narrate();
@@ -384,9 +473,43 @@ document.addEventListener("change", (e) => {
 // The Now playing tray shows the words being heard: those of the reading's own language, which may not be the one shown.
 const pageShown = shown;
 shown = function (f) {                             // eslint-disable-line no-global-assign
-  if (!hearing() || heard.lang === narrate() || !f) return pageShown(f);
-  const t = T(heard.lang);
+  if (!hearing() || !f || hearOf(artKey(f)) === langOf(artKey(f))) return pageShown(f);
+  const t = T(hearOf(artKey(f)));
   return f.raw.map((s) => { const c = clean(s), r = t ? t.store.get(c) : null; return r && r.ok ? r.text : c; }).join(" ").replace(/\s+/g, " ").trim();
+};
+// Every sentence as it should be seen now: each article in its own language, or the page's.
+paint = function () {                              // eslint-disable-line no-global-assign
+  if (!doc) return;
+  const of = new Map();
+  const recOf = (k) => { if (!of.has(k)) of.set(k, langOf(k) ? shownT(k) : null); return of.get(k); };
+  flat.forEach((f) => {
+    const t = recOf(artKey(f)), code = t ? LANGS[t.lang][1] : "", heldF = isHeld(f);
+    f.els.forEach((e, k) => {
+      e.classList.remove("untr"); e.removeAttribute("title"); e.removeAttribute("lang");
+      e.parentElement.dir = code === "ur" && !heldF ? "rtl" : "ltr";
+      const said = clean(f.raw[k]), r = t && (!heldF || heldShown(f, said)) ? t.store.get(said) : null;
+      if (r && r.ok) { e.textContent = r.text; e.lang = code; repairChip(e, +e.dataset.pi, +e.dataset.si); return; }
+      renderSentence(e, f.raw[k], +e.dataset.pi, +e.dataset.si);
+      if (r && t.state === "done") { e.classList.add("untr"); e.appendChild(el("span", "untrchip", "Not translated: " + r.why)); }
+      else if (t && t.state === "done" && heldF && GAP.test(f.raw[k])) {
+        e.classList.add("untr"); e.appendChild(el("span", "untrchip", "Shown as printed: fill in the unclear spot first"));
+      }
+    });
+  });
+  const inLang = (t, s) => { const r = t ? t.store.get(clean(s)) : null; return r && r.ok ? r.text : s; };
+  $("title").textContent = inLang(tr, doc.title); $("title").dir = "auto";
+  [...$("contentsList").children].forEach((li, n) => {
+    const a = (doc.articles || [])[n], b = li.querySelector("button.artgo") || li.querySelector("button");
+    if (a && b && b.lastChild) { b.lastChild.textContent = " " + inLang(recOf(n), a.title); b.dir = "auto"; }
+  });
+  told();
+};
+// Changing a word is done in the printed wording.
+const pageEdit = openEdit;
+openEdit = function (pi, si) {                     // eslint-disable-line no-global-assign
+  const p = doc.paras[pi], k = p && p.article != null ? p.article : "all";
+  if (!narrate() && langOf(k)) return say("To change words, first set this article back to “As printed” (its Translate button). After saving, translate it again: only what you changed is sent.", true);
+  return pageEdit(pi, si);
 };
 window.webHearing = () => (hearing() ? heard.lang : null);
 })();
