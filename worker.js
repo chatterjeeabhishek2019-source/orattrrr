@@ -35,7 +35,7 @@ async function boot(msg) {
 // The image libraries (15 MB) are fetched only when a photo is first opened or looked at, then kept for next time.
 const PHOTO_NAME = /\.(jpe?g|png|tiff?|webp|heic)$/i;
 function needsKit(msg) {
-  if (msg.path.startsWith("/api/photo") || msg.path === "/api/gap-crop" || msg.path === "/api/proofread" || msg.path === "/api/stitch") return true;
+  if (msg.path.startsWith("/api/photo") || msg.path === "/api/gap-crop" || msg.path === "/api/proofread" || msg.path === "/api/stitch" || msg.path === "/api/outline" || msg.path === "/api/marked") return true;
   return msg.path === "/api/load" && PHOTO_NAME.test(decodeURIComponent((msg.headers || {})["X-Filename"] || ""));
 }
 function photoKit() {
@@ -51,13 +51,15 @@ function answer(msg) {
   const result = core.handle(msg.method, msg.path, JSON.stringify(msg.headers || {}), new Uint8Array(msg.body || new ArrayBuffer(0)));
   const status = result.get(0), headers = JSON.parse(result.get(1)), bytes = result.get(2);
   const body = bytes.toJs().slice().buffer;
+  const marking = msg.path === "/api/marked" && status === 200 ? JSON.parse(new TextDecoder().decode(body)).job : null;
   bytes.destroy(); result.destroy();
   const state = core.snapshot();
   const changed = state !== lastState; lastState = state;
   self.postMessage({ id: msg.id, status, headers, body, state: changed ? state : null }, [body]);
-  if (msg.path === "/api/read" || msg.path === "/api/forget" || msg.path === "/api/load") {
+  if (msg.path === "/api/read" || msg.path === "/api/forget" || msg.path === "/api/load" || msg.path === "/api/outline") {
     clearTimeout(syncTimer); syncTimer = setTimeout(() => sync(false), msg.path === "/api/forget" ? 0 : 2500);
   }
+  return marking;
 }
 
 // ------------------------------------------------------------------ jobs, and asking Gemini side by side (13 and 15 Dec 2026)
@@ -162,6 +164,38 @@ async function askAll(list) {                      // every answer is handed to 
   const lane = async () => { while (next < list.length && !stopped()) core.supply(JSON.stringify([await askOne(list[next++], key, stopped)])); };
   await Promise.all(Array.from({ length: list[0].quick ? 8 : 4 }, lane));
 }
+// Articles the listener marked on a photo (17 Dec 2026): one request each, side by side, every answer checked by the
+// engine and sent to the page as it comes, so the first can be heard while the others are still being read.
+async function readMarked(job) {
+  const count = core.marked_count(job), key = core.gemini_key(), stopped = () => core.marked_stopped(job);
+  let next = 0;
+  const one = async (n) => {
+    const not = [], req = core.marked_request(job, n);
+    let got = { status: 0, text: "", model: "", spent: [] };
+    for (;;) {
+      if (req) {
+        const r = JSON.parse(req); r.models = r.models.filter((m) => !not.includes(m)); r.limit = 300; r.hedge = 30;
+        if (core.TEST_VOICE) await new Promise((res) => setTimeout(res, 2500 + 1500 * n));       // nothing is sent
+        else got = r.models.length ? await askOne(r, key, stopped) : { status: 0, text: "", model: "", spent: [] };
+      }
+      if (stopped()) return null;
+      const out = JSON.parse(core.marked_answer(job, n, got.status, got.text || "", got.model || "", JSON.stringify(got.spent || [])));
+      if (!out.again) return out;
+      not.push(out.not);
+    }
+  };
+  const lane = async () => {
+    while (next < count && !stopped()) {
+      const n = next++;
+      let out;
+      try { out = await one(n); } catch (e) { out = { error: "Article " + (n + 1) + " could not be read: " + String((e && e.message) || e).slice(-200) }; }
+      if (out) self.postMessage({ type: "marked", job, n, out });
+    }
+  };
+  await Promise.all(Array.from({ length: 4 }, lane));
+  core.stop_marked(job);                           // finished: its place in memory may be reused
+  lastState = core.snapshot(); self.postMessage({ type: "marked-done", job, state: lastState }); sync(false);
+}
 let draining = false;
 async function runJobs() {
   if (draining) return;                           // already running: it picks up any job added meanwhile
@@ -190,7 +224,9 @@ self.onmessage = async (e) => {
     return;
   }
   try {
-    await ready; if (needsKit(msg)) await photoKit(); answer(msg);
+    await ready; if (needsKit(msg)) await photoKit();
+    const marking = answer(msg);
+    if (marking) readMarked(marking);              // not waited for: the engine goes on answering the page meanwhile
     // a translation or proofreading started by that call runs now; the page is told how it goes meanwhile
     if (core.has_deferred()) await runJobs();
   }

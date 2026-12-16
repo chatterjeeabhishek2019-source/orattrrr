@@ -116,15 +116,20 @@ def token_lines(words):
 
 def lines_of(words, W, H):
     """Printed lines, cut where two neighbouring columns came back as one (the Mac's splitAtGutters)."""
+    return [_line(t, W, H) for t in line_tokens(words, W, H)]
+
+
+def line_tokens(words, W, H):
+    """As lines_of, each line still as its printed words (marks.py needs to know where each word stands)."""
     grouped = token_lines(words)
     made = [_line(t, W, H) for t in grouped]
     if len(made) < 12:
-        return made
+        return grouped
     typical = sorted(l["w"] for l in made)[len(made) // 2]
     out = []
     for tokens, line in zip(grouped, made):
         if line["w"] < typical * 1.55 or line["h"] > 0.05 or len(tokens) < 4:
-            out.append(line)
+            out.append(tokens)
             continue
         spans = [_box(t, W, H) for t in tokens]
         gaps = [spans[k][0] - (spans[k - 1][0] + spans[k - 1][2]) for k in range(1, len(spans))]
@@ -134,7 +139,7 @@ def lines_of(words, W, H):
             if gaps[k - 1] > usual * 2.6 and gaps[k - 1] > 0.009:
                 pieces.append([])
             pieces[-1].append(tokens[k])
-        out.extend([line] if len(pieces) == 1 else [_line(p, W, H) for p in pieces])
+        out.extend(pieces)
     return out
 
 
@@ -180,8 +185,9 @@ def _save(img, path):
         img.save(path, format="JPEG", quality=94)
 
 
-def read(path, ask):
-    """Returns (pages, what was done to a photo that was lying the wrong way, or '')."""
+def read(path, ask, seen=None):
+    """Returns (pages, what was done to a photo that was lying the wrong way, or ''). seen: a dict that is given the
+    printed words of each line and the turn made, for marks.py."""
     img = upright(path)
     buf = io.BytesIO()
     img.save(buf, "JPEG", quality=92)
@@ -194,6 +200,8 @@ def read(path, ask):
         W, H = img.size
     _save(img, path)
     lines = lines_of(words, W, H)
+    if seen is not None:
+        seen.update(tokens=line_tokens(words, W, H), size=(W, H), turned=deg)
     lines.sort(key=lambda l: (l["y"], l["x"]))
     what = "" if not deg else "upside down" if deg == 180 else "on its side"
     return [{"page": 1, "text": page_text(lines), "ocr": True, "lines": lines, "aspect": W / float(H),

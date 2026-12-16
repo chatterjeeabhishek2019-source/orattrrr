@@ -955,6 +955,38 @@ body.picking.arrived { padding-bottom: calc(var(--dockh, 0px) + 90px); }
 .addbox .addrow { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-width: 0; } .addbox .addrow > span { flex: 1 1 220px; overflow-wrap: anywhere; } .addbox .btn { font-style: normal; }
 .addbox.hidden { display: none; }
 .pickfoot { grid-column: 2 / span 2; flex-wrap: wrap; } #contentsList li button.pickgo { grid-row: 1; align-self: center; }
+
+/* 17 Dec 2026: marking the articles on a photo (webmark.js) */
+#markDialog[open] { animation: none; }
+#markDialog { inset: 0; width: 100vw; max-width: 100vw; height: 100vh; height: 100dvh; max-height: none; margin: 0; border: 0; overflow: hidden; }
+.mk { height: 100%; display: flex; flex-direction: column; box-sizing: border-box; padding: 14px 18px calc(12px + env(safe-area-inset-bottom)); gap: 10px; }
+.mk header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; } .mk header h3 { margin: 4px 0 0; }
+#mkHelp { margin: 0; font: 400 16px/1.4 var(--ui); color: var(--soft); } #mkHelp:empty { display: none; }
+.mksel { height: 46px; flex: none; display: flex; align-items: center; } #mkSel:empty { display: none; } #mkSel { display: flex; gap: 10px; align-items: center; width: 100%; }
+#mkWarn { position: absolute; left: 8px; right: 8px; top: 8px; z-index: 6; margin: 0; padding: 12px 14px; background: var(--surface); color: var(--ink); border: 2px solid var(--bad); font: 500 16px/1.35 var(--ui); } #mkWarn:empty { display: none; }
+.mkstage { position: relative; flex: 1 1 0; min-height: 160px; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; background: var(--bg-2); border: var(--hair) solid var(--line2); cursor: crosshair; }
+.mkpage { position: absolute; left: 0; top: 0; transform-origin: 0 0; } .mkpage img { display: block; width: 100%; height: 100%; pointer-events: none; -webkit-user-drag: none; }
+#mkBoxes { position: absolute; inset: 0; }
+.mkbox { position: absolute; box-sizing: border-box; border: 2.5px solid var(--hue); background: color-mix(in srgb, var(--hue) 9%, transparent); }
+.mkbox.side { border-style: dashed; } .mkbox.on { border-width: 3.5px; background: color-mix(in srgb, var(--hue) 16%, transparent); } .mkbox.cur { z-index: 2; cursor: move; }
+.mkbox:focus-visible { outline: 3px solid #fff; outline-offset: 1px; box-shadow: 0 0 0 6px #111; }
+.mkbox > b { position: absolute; left: -2.5px; bottom: 100%; min-width: 26px; height: 26px; padding: 0 5px; box-sizing: border-box; display: grid; place-items: center; background: var(--hue); color: #fff; font: 600 15px/1 var(--ui); pointer-events: none; }
+.mkbox .h { position: absolute; width: 16px; height: 16px; margin: -8px; box-sizing: border-box; background: #fff; border: 2.5px solid var(--hue); border-radius: 50%; }
+.mkbox .nw { left: 0; top: 0; cursor: nwse-resize; } .mkbox .n { left: 50%; top: 0; cursor: ns-resize; } .mkbox .ne { left: 100%; top: 0; cursor: nesw-resize; } .mkbox .e { left: 100%; top: 50%; cursor: ew-resize; }
+.mkbox .se { left: 100%; top: 100%; cursor: nwse-resize; } .mkbox .s { left: 50%; top: 100%; cursor: ns-resize; } .mkbox .sw { left: 0; top: 100%; cursor: nesw-resize; } .mkbox .w { left: 0; top: 50%; cursor: ew-resize; }
+.mkbox.top > b { bottom: auto; top: 0; }
+.mkzoom { display: flex; gap: 6px; margin-left: auto; }
+.mkzoom button { width: 46px; height: 46px; border: var(--hair) solid var(--line2); background: var(--surface); color: var(--ink); font: 400 22px/1 var(--ui); cursor: pointer; } #mkFit { font-size: 14px; }
+.mkrow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; } .mk .btn { margin: 0; min-height: 46px; } .mk .btn.on { background: var(--ink); color: var(--solid-ink); } .mk .btn:disabled { opacity: .45; }
+.mkname { display: flex; align-items: center; gap: 10px; margin: 0; flex: 1 1 0; min-width: 0; font: 400 18px/1.25 var(--read); } .mkname b { flex: none; min-width: 26px; height: 26px; display: grid; place-items: center; color: #fff; font: 600 15px/1 var(--ui); } .mkname span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mkside { flex: 1 1 0; min-width: 0; } .mkside select { min-height: 46px; width: 100%; max-width: 520px; padding: 0 10px; font: 400 16px/1 var(--ui); color: var(--ink); background: var(--surface); border: var(--hair) solid var(--line2); border-radius: 0; }
+.mk footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; } #mkGo { flex: 0 1 320px; }
+@media (max-width: 720px) {
+  .mk { padding: 10px 10px calc(10px + env(safe-area-inset-bottom)); gap: 8px; } .mk header { gap: 6px; } .mk header h3 { font-size: 21px; white-space: nowrap; } .mk header .tbtn { width: 40px; } .mkzoom { gap: 4px; } .mkzoom button { width: 40px; height: 42px; } #mkHelp { font-size: 15px; }
+  .mksel { height: 100px; } #mkSel { flex-direction: column; align-items: stretch; gap: 8px; } .mkname { flex: none; height: 46px; } #mkSel .mkrow .btn { flex: 1 1 0; }
+  .mk .btn { padding: 0 10px; letter-spacing: .06em; }
+  .mk footer .mkrow { width: 100%; } .mk footer .mkrow .btn { flex: 1 1 auto; } #mkGo { flex: 1 1 100%; }
+}
 </style>
 </head>
 <body>
@@ -997,7 +1029,7 @@ body.picking.arrived { padding-bottom: calc(var(--dockh, 0px) + 90px); }
       <form class="paste" id="pasteForm"><textarea id="pasteIn" rows="1" aria-label="Paste one or more links, or text" placeholder="Paste a link, or any text"></textarea><button type="submit" aria-label="Read it"><svg class="i" viewBox="0 0 24 24"><path d="M4 12h15M14 7l5 5-5 5"/></svg></button></form>
       <div class="done" role="status"><span class="spin"></span><span id="busyText">Opening…</span></div>
     </div>
-    <p class="photohint" data-rv style="--d:.8s">A newspaper page? Send one photo of the whole page first, then close-ups of its columns.</p>
+    <p class="photohint" data-rv style="--d:.8s">A newspaper page? Send one photo of it and mark the articles you want. For very small print, send close-ups of its columns along with it.</p>
     <p class="heromsg" id="heroMsg" role="alert"></p>
     <section class="recent hidden" id="recent" aria-label="Continue listening" data-rv style="--d:.9s">
       <div class="rh"><span>Continue listening</span><button type="button" id="forgetRecent">Forget these</button></div>
@@ -3833,5 +3865,6 @@ refreshState(true);
 <script src="webease.js"></script>
 <script src="webpick.js"></script>
 <script src="webadd.js"></script>
+<script src="webmark.js"></script>
 </body>
 </html>

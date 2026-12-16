@@ -157,8 +157,11 @@ async function addFiles(files) {
     const docs = [];
     for (const [n, f] of files.entries()) {
       j.n = n; if (n) tell(line(), "", [stop1]);
-      const d = await (await sendFile(f, many)).json();
+      // one photo: its articles are marked first, as on the front page (webmark.js); several are read as they are
+      const d = !many && window.webMark && window.webMark.isPhoto(f) ? await window.webMark.whole(f, { tell: (t) => { if (alive(j)) tell(t, "", [stop1]); }, alive: () => alive(j) })
+        : await (await sendFile(f, many)).json();
       if (!alive(j)) return;
+      if (!d) return drop("Not added.");
       if (d.error) throw new Error(d.error);
       if (d.book) throw new Error("“" + f.name + "” is a whole book. Open it by itself from the front page.");
       docs.push(d);
@@ -286,5 +289,6 @@ openMore = function () {                           // eslint-disable-line no-glo
   $("moreList").insertBefore(b, $("moreList").children[1] || null);
 };
 $("moreBtn").onclick = openMore;
+window.webSwap = swap;                             // webmark.js: an article joins the open page without losing the place
 window.webAddFiles = addFiles;                     // for tests
 })();

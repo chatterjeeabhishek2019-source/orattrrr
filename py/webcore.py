@@ -81,6 +81,15 @@ import extract   # noqa: E402
 import books     # noqa: E402
 import brain     # noqa: E402
 import server    # noqa: E402
+import repair    # noqa: E402
+
+# Names that the mending of glued words ("Weget" -> "We get") took apart, because the word list has no names: "Indians"
+# was read as "In dians" (found with a real page, 16 Dec 2026).
+_WHOLE = set("""indians andeans andover andreas andrias andries asas ascella ashas assamites asus ather atreides formica
+hebrews hecate hehe hein hereford herefords hesiod incan incas ingram ingrams isander isis isoldes onan shean shekinah
+shemite shemites sherani sheranis thea thebans theodore theodores theos tobias weis""".split())
+_plain_is_word = repair._is_word
+repair._is_word = lambda t: (t[:1].isupper() and t.lower() in _WHOLE) or _plain_is_word(t)
 
 HERE = server.HERE
 GEMINI_FILE = os.path.join(HERE, "gemini_key.txt")
@@ -836,7 +845,7 @@ def _gemini_reads(lines):
     return found
 
 
-_MODEL_NAMES = {"gemini-4-hydrogen": "Gemini 4 Hydrogen", "gemini-3.8-flash": "3.8 Flash", "gemini-3.5-flash": "3.5 Flash",
+_MODEL_NAMES = {"gemini-4-hydrogen": "4 Hydrogen", "gemini-3.7-flash": "3.7 Flash", "gemini-3.6-flash": "3.6 Flash", "gemini-3.8-flash": "3.8 Flash", "gemini-3.5-flash": "3.5 Flash",
                 "test": "test stand-in"}
 
 
@@ -1689,8 +1698,9 @@ _UNREAD = re.compile(r"\((?:word|amount|number) unclear\)|\u20b9\?|\(the rest is
 
 
 def _no_columns(doc):
-    """A page Gemini read itself (8 Dec 2026): it has no columns of Google's lines to cut out and read again."""
-    return not any(len(col) >= 2 for a in doc.get("articles") or [] for col in a.get("columns") or [])
+    """A page Gemini read itself (8 Dec 2026): it has no columns of Google's lines to cut out and read again. The
+    articles marked by the listener (17 Dec 2026) keep their lines, for "See photo" only."""
+    return bool(doc.get("marked")) or not any(len(col) >= 2 for a in doc.get("articles") or [] for col in a.get("columns") or [])
 
 
 def _already_two_readers(doc):
@@ -1700,6 +1710,9 @@ def _already_two_readers(doc):
     unless a place in it could not be read or it holds a word Google did not see; the read-through for sense
     (sense.py) follows, as after any proofread."""
     new = copy.deepcopy(doc)
+    if doc.get("marked"):                          # each marked article was checked inside its own boundary as it came
+        new["proofread"] = True
+        return new
     unseen = [w for x in new.get("notes", []) if x.startswith("Gemini (") and "Google did not see" in x
               for w in re.findall(r"\u201c([^\u201d]+)\u201d \(", x)]
     for n, a in enumerate(new.get("articles") or []):
@@ -1769,6 +1782,210 @@ def _music_library():
 server.score.library = _music_library
 
 
+# ------------------------------------------------------------------ articles marked by the listener (17 Dec 2026, marks.py)
+# /api/outline reads the photo once with Google and answers with the printed lines and suggested outlines; the listener
+# corrects them (webmark.js). /api/marked then starts the reading: worker.js asks for one request per article
+# (marked_request), sends them side by side while this engine stays free, and hands each answer to marked_answer, which
+# checks it against Google's words inside the same boundary and makes a document of that one article. The page joins
+# them as they come, in order. Kept in memory only: if the app is closed, what was not read yet is marked afresh.
+import marks  # noqa: E402
+_outlined = {}                                     # photo's name -> its printed words and size (the last few only)
+_marking = {}                                      # job -> {"photo", "articles", "lines", "loose", "title"}
+
+
+def outline(name, data):
+    if not (server.read_key() or TEST_VOICE):
+        return _reply(400, {"error": "Add your Google key first (Settings). Google reads the photo.", "code": "no_key"})
+    ext = os.path.splitext(name)[1].lower()
+    path = os.path.join("/tmp", "outline" + ext)
+    with open(path, "wb") as f:
+        f.write(data)
+    seen = {}
+    del _turned[:]
+    try:
+        pages, what = vision.read(path, _ask_vision, seen)
+        lines = pages[0]["lines"]
+        if not lines:
+            raise extract.LoadError("No print could be read in this photo. Take it closer, in good light, with the page flat.")
+        _read_photo.lines = lines
+        doc = keep_photo(path, {"pages": [1], "notes": []})
+        from PIL import Image
+        with Image.open(path) as img:
+            W, H = img.size
+        found = None
+        try:
+            ruled = extract.rules.rules(path)
+            copies = lambda: [dict(l) for l in lines]                               # noqa: E731
+            found = _mac_split(copies(), pages[0]["map"], ruled) or _mac_split(copies(), pages[0]["map"], ruled, 1) \
+                or layout.continuation(copies(), pages[0]["map"])
+        except Exception as e:                     # no suggestions: the page starts without outlines
+            LOG.append({"outline": repr(e)})
+        while len(_outlined) > 2:
+            _outlined.pop(next(iter(_outlined)))
+        _outlined[doc["photo"]] = {"tokens": seen["tokens"], "size": seen["size"], "map": pages[0]["map"], "what": what,
+                                   "title": os.path.splitext(os.path.basename(name))[0], "page": extract._printed_page(pages[0])}
+        return _reply(200, {"photo": doc["photo"], "w": W, "h": H, "turned": seen["turned"],
+                            "lines": [[round(l["x"], 4), round(l["y"], 4), round(l["w"], 4), round(l["h"], 4), l["text"][:80]] for l in lines],
+                            "articles": marks.suggest(lines, found)})
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def start_marked(body):
+    page = _outlined.get(body.get("photo"))
+    arts = marks.clean_articles(body.get("articles"))
+    if not page or not server.photo_path(body.get("photo")):
+        return _reply(400, {"error": "This photo is no longer open. Choose it again."})
+    if not arts:
+        return _reply(400, {"error": "Mark at least one article first."})
+    lines, loose = marks.assign(page["tokens"], page["size"], arts)
+    job = hashlib.sha1(os.urandom(16)).hexdigest()[:12]
+    for old in [k for k in _marking if _marking[k].get("stop")]:
+        del _marking[old]
+    _marking[job] = {"photo": body["photo"], "articles": arts, "lines": lines, "loose": loose, "page": page, "tried": {}, "kept": {}}
+    return _reply(200, {"job": job, "count": len(arts), "words": [sum(len(l["text"].split()) for p in a for l in p) for a in lines]})
+
+
+def stop_marked(job):
+    if job in _marking:
+        _marking[job]["stop"] = True
+
+
+def marked_count(job):
+    return len(_marking[job]["articles"]) if job in _marking else 0
+
+
+def marked_stopped(job):
+    return job not in _marking or bool(_marking[job].get("stop"))
+
+
+def marked_request(job, n):
+    """JSON of the request for article n: {"body", "models"}; "" when there is nothing to ask (no Gemini key, no print
+    inside the boundary, or this very cut was read before and its answer kept)."""
+    m = _marking[job]
+    if not (gemini_key() or TEST_VOICE) or not any(m["lines"][n]):
+        return ""
+    from PIL import Image
+    with Image.open(server.photo_path(m["photo"])) as img:
+        photo = img.convert("RGB")
+    cuts = []
+    for k, part in enumerate(m["articles"][n]["parts"]):
+        mine = m["lines"][n][k]
+        others = m["loose"] + [l for i, a in enumerate(m["lines"]) for j, p in enumerate(a) if (i, j) != (n, k) for l in p]
+        cuts.append(marks.cut_out(photo, part, mine, others))
+        part.pop("cut", None)
+    body = json.dumps(marks.request(cuts), ensure_ascii=False)
+    m["kept"][n] = os.path.join(REPLIES, "gemini-mark-" + hashlib.sha1(body.encode("utf-8")).hexdigest() + ".json")
+    LOG.append({"marked_request": n, "pictures": body.count('"inlineData"'), "size": len(body)})
+    if os.path.exists(m["kept"][n]) and not TEST_VOICE:
+        return ""
+    return json.dumps({"body": body, "models": arrange.model_order(marks.READERS, _spent, server.time.time())}, ensure_ascii=False)
+
+
+def _stand_in_marked(m, n):
+    """Test mode only: Google's own words inside the boundary, as if Gemini had read them. Nothing is sent anywhere."""
+    a = marks.by_rules(m["lines"][n], layout, m["page"]["map"])
+    data = {"header": [], "articles": [{"headline": a["title"], "paras": a["paras"], "kind": "article", "with": ""}]}
+    return json.dumps({"candidates": [{"content": {"parts": [{"text": json.dumps(data, ensure_ascii=False)}]}}]}, ensure_ascii=False)
+
+
+def marked_answer(job, n, status, text, model, spent="[]"):
+    """What came back for article n (status 0 and "" when nothing was asked). Returns JSON: {"doc"} with that article,
+    {"error"} when there was no print, or {"again": true, "not": model} when another model should try once."""
+    m = _marking[job]
+    for x in json.loads(spent or "[]"):
+        _spent[x] = server.time.time()
+    if not any(m["lines"][n]):
+        return json.dumps({"error": "There is no print inside the boundary of article %d." % (n + 1)})
+    found, kept = None, m["kept"].get(n)
+    if TEST_VOICE:
+        status, text, model = 200, _stand_in_marked(m, n), "test"
+    if not status and kept and os.path.exists(kept):
+        with open(kept, encoding="utf-8") as f:
+            k = json.load(f)
+        status, text, model = 200, k["text"], k["model"]
+    why = m["tried"].get("why%d" % n, "")
+    if status == 200:
+        try:
+            found = marks.check(arrange.parse_reading(json.loads(text)), m["lines"][n])
+        except (arrange.ArrangeError, ValueError) as e:
+            why = str(e)
+            m["tried"][n], m["tried"]["why%d" % n] = m["tried"].get(n, 0) + 1, why
+            if m["tried"][n] < 2 and not TEST_VOICE:
+                return json.dumps({"again": True, "not": model})
+    elif gemini_key():
+        try:
+            msg = json.loads(text)["error"]["message"]
+        except Exception:
+            msg = ""
+        why = why or (explain_gemini(status, msg) if status else "it could not be reached, or took too long")
+    if found is not None and kept and not TEST_VOICE and not os.path.exists(kept):
+        os.makedirs(REPLIES, exist_ok=True)
+        with open(kept, "w", encoding="utf-8") as f:
+            json.dump({"text": text, "model": model}, f, ensure_ascii=False)
+    return json.dumps({"doc": _marked_document(m, n, found, model, why)}, ensure_ascii=False)
+
+
+def _marked_document(m, n, found, model, why):
+    notes, reasons = [], []
+    if n == 0 and m["page"]["what"]:
+        notes.append("This photo was %s, so Orattrrr turned it upright." % m["page"]["what"])
+    if found is None:
+        a = marks.by_rules(m["lines"][n], layout, m["page"]["map"])
+        arts = [a]
+        reasons.append("read by Google only, not double-checked")
+    else:
+        arts = found["articles"]
+    name = (arts[0]["title"] or (arts[0]["paras"] or ["Article"])[0][:60]).strip()
+    called = "\u201c%s\u201d" % (name if len(name) < 70 else name[:67] + "\u2026")
+    if found is None:
+        if why:
+            notes.append("%s: Gemini could not read it (%s), so Google's reading is shown." % (called, why.rstrip(".")))
+    else:
+        note = "%s: Gemini (%s) read it inside your boundary; Google's reading checked it." % (called, _MODEL_NAMES.get(model, model))
+        if found["confirmed"] + found["held"]:
+            note += " Amounts: %d confirmed" % found["confirmed"]
+            note += (", %d held back as unclear because Google read different digits." % found["held"]) if found["held"] else "."
+        if found["cut"]:
+            note += " %d paragraph%s run%s off the edge of the photo." % (found["cut"], "" if found["cut"] == 1 else "s", "s" if found["cut"] == 1 else "")
+        if found["doubts"]:
+            note += " Google did not see: %s%s. Check %s against the photo." % (
+                "; ".join("\u201c%s\u201d (%s)" % (w, c) for w, c in found["doubts"][:6]),
+                "; and %d more" % (len(found["doubts"]) - 6) if len(found["doubts"]) > 6 else "", "it" if len(found["doubts"]) == 1 else "them")
+            reasons.append("%d word%s Google's reading did not see" % (len(found["doubts"]), "" if len(found["doubts"]) == 1 else "s"))
+        notes.append(note)
+        if found["missing"]:
+            k = sum(x["lines"] for x in found["missing"])
+            notes.append("%s: %d line%s inside your boundary %s not in the reading: %s%s. Open See photo to check." % (
+                called, k, "" if k == 1 else "s", "is" if k == 1 else "are",
+                "; ".join("\u201c%s\u201d" % (x["text"] if len(x["text"]) < 90 else x["text"][:87] + "\u2026") for x in found["missing"][:3]),
+                "; and %d more places" % (len(found["missing"]) - 3) if len(found["missing"]) > 3 else ""))
+            reasons.append("%d printed line%s may be missing" % (k, "" if k == 1 else "s"))
+        unread = len(_UNREAD.findall(" ".join(p for a in arts for p in a["paras"])))
+        if unread:
+            reasons.append("%d place%s that could not be read" % (unread, "" if unread == 1 else "s"))
+    side = m["articles"][n]["side"] and n > 0
+    shaped = []
+    for k, a in enumerate(arts):
+        kind = "box" if k == 0 and side else a["kind"]
+        title = a["title"] or ("" if kind != "article" else (a["paras"] or ["Article"])[0][:60] + "\u2026")
+        shaped.append({"title": title if kind == "article" else arrange.BOX_MARK + kind + arrange.BOX_MARK + title, "paras": a["paras"],
+                       "columns": [marks.by_columns(p) for p in m["lines"][n] if p] if k == 0 else [], "front": 0})
+    page = {"page": 1, "text": "", "ocr": True, "lines": [], "map": None}
+    doc = server.with_sensitivity(extract.article_document(m["page"]["title"], "file", [page], [{"header": [], "articles": shaped}], notes))
+    doc.pop("layout", None)
+    for a in doc["articles"]:
+        a["why"], a["verified"] = list(reasons), not reasons
+    doc["title"] = doc["articles"][0]["title"]
+    doc["photo"], doc["marked"] = m["photo"], True
+    if m["page"].get("page"):
+        doc["printedPage"] = m["page"]["page"]
+    return doc
+
+
 def _web_routes(method, path, headers, data):
     """The few calls that work differently in a browser. None: pass the call to the Mac's server."""
     try:
@@ -1782,6 +1999,13 @@ def _web_routes(method, path, headers, data):
                 _in_set[0] = headers.get("X-Photo-Set") == "1"
                 return None                            # the Mac's own loader, which keeps the photo for "See the photo"
             return _reply(200, server.with_sensitivity(load_file(name, data)))
+        if path == "/api/outline":
+            return outline(urllib.parse.unquote(headers.get("X-Filename") or "photo.jpg"), data)
+        if path == "/api/marked":
+            return start_marked(json.loads(data.decode("utf-8")))
+        if path == "/api/mark-stop":
+            stop_marked((json.loads(data.decode("utf-8") or "{}")).get("job"))
+            return _reply(200, {"ok": True})
         if path == "/api/load-pages":
             body = json.loads(data.decode("utf-8"))
             if body.get("scanned"):

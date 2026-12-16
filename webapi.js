@@ -24,6 +24,11 @@ function start() {
       try { WEB.onBusy && WEB.onBusy(); } catch (err) {}
       return;
     }
+    if (m.type === "marked" || m.type === "marked-done") {      // articles marked on a photo, as they are read (webmark.js)
+      if (m.state) keep(m.state);
+      try { WEB.onMarked && WEB.onMarked(m); } catch (err) { console.error(err); }
+      return;
+    }
     if (m.type === "jobs-done") { for (const k in BUSY) delete BUSY[k]; if (m.state) keep(m.state); return; }
     if (m.type) { WEB.engine = m.type; WEB.engineError = m.error || ""; WEB.onEngine(); if (m.type === "failed") failAll(m.error); return; }
     if (m.state) keep(m.state);
@@ -38,6 +43,7 @@ function start() {
 function failAll(why) {
   const msg = "The reading engine could not start (" + why + "). Check your connection and reload the page.";
   for (const w of waiting.values()) w.resolve(new Response(JSON.stringify({ error: msg }), { status: 500, headers: { "Content-Type": "application/json" } }));
+  try { WEB.onMarked && WEB.onMarked({ type: "marked-failed", error: msg }); } catch (e) {}
   waiting.clear(); worker.terminate(); worker = null;                       // the next call tries again
 }
 function ask(method, path, headers, body) {
@@ -498,7 +504,7 @@ async function route(url, init) {
         : { title: body.name.replace(/\.pdf$/i, ""), pages: got.pages, geo: got.geo, outline: got.outline });
     } catch (e) { return json({ error: e.message }, 400); }
   }
-  if (url === "/api/load" && body instanceof Blob && PHOTO.test(body.name || "")) {
+  if ((url === "/api/load" || url === "/api/outline") && body instanceof Blob && PHOTO.test(body.name || "")) {
     try {
       const ready = await fitPhoto(body);
       if (ready !== body) { headers["X-Filename"] = encodeURIComponent(ready.name); body = ready; }
@@ -512,15 +518,16 @@ async function route(url, init) {
   const busy = url.startsWith("/api/translate-status") ? BUSY.translate : url.startsWith("/api/proofread-status") ? BUSY.proofread : null;
   if (busy) return json({ state: "running", message: busy.message, done: busy.done || 0, total: busy.total || 0 });
   const reply = await ask(method, url, headers, body);
-  if (reply.status === 400 && (url === "/api/read" || url === "/api/sample" || url === "/api/load"))
+  if (reply.status === 400 && (url === "/api/read" || url === "/api/sample" || url === "/api/load" || url === "/api/outline"))
     reply.clone().json().then((j) => { if (j.code === "no_key" && WEB.onNeedKey) WEB.onNeedKey(); }).catch(() => {});
   return reply;
 }
 // 14 Dec 2026: how much work is under way (opening a document, translating, proofreading), so webawake.js keeps a
 // long quiet sound playing meanwhile: an Android phone freezes a silent app soon after it is locked or left.
-const LONG = /^\/api\/(load|load-pages|load-url|scan-page|photo|stitch|gap-crop|proofread|sense|translate)(\?|$)/;
+const LONG = /^\/api\/(load|load-pages|load-url|scan-page|outline|marked|photo|stitch|gap-crop|proofread|sense|translate)(\?|$)/;
 let longCalls = 0;
-WEB.busy = () => longCalls + Object.keys(BUSY).length;
+WEB.marking = 0;                                   // photos whose marked articles are still being read (webmark.js)
+WEB.busy = () => longCalls + Object.keys(BUSY).length + WEB.marking;
 const told = () => { try { WEB.onBusy && WEB.onBusy(); } catch (e) {} };
 async function counted(input, init) {
   const long = LONG.test(input);

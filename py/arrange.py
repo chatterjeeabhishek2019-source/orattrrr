@@ -423,6 +423,12 @@ def parse_reading(reply):
     return {"header": [clean(h) for h in data.get("header") or [] if clean(h)], "articles": articles}
 
 
+def ascii_digits(text):
+    """Figures in other scripts (Hindi's १२, Bengali's ১২) as 12, so that two readings of them can be compared."""
+    import unicodedata
+    return "".join(str(unicodedata.decimal(ch)) if ord(ch) > 127 and unicodedata.decimal(ch, None) is not None else ch for ch in text)
+
+
 def _tokens(text):
     return re.findall(r"[a-z]{3,}", text.lower().replace("’", "'"))
 
@@ -445,7 +451,7 @@ class Seen:
     """Every word Google read on the page, so that each word Gemini wrote can be looked up. A word Google split across
     two lines ("accumu-" / "late") counts, though Google's lines of different columns are interleaved."""
     def __init__(self, lines):
-        raw = " ".join(l["text"] for l in lines)
+        raw = ascii_digits(" ".join(l["text"] for l in lines))
         joined = re.sub(r"(\w)-\s+(\w)", r"\1\2", raw)
         self.vocab = set(w.lower() for w in re.findall(r"[A-Za-z0-9]+", raw + " " + joined))
         self.vocab |= set(w.translate(_DIGITISH) for w in re.findall(r"[A-Za-z0-9|]+", raw) if re.search(r"\d", w) or len(w) <= 3)
@@ -503,7 +509,7 @@ def check_figures(reading, seen):
     count = {"confirmed": 0, "held": 0}
 
     def known(d):
-        d = d.replace(",", "")
+        d = ascii_digits(d).replace(",", "")
         return d in digits_seen or d.replace(".", "") in digits_seen or any(
             len(s) == len(d) + 1 and s.endswith(d) for s in digits_seen)
 
