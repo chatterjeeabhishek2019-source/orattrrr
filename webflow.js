@@ -69,7 +69,7 @@ window.webAhead = function () {
     if (next < 0) return;
     const key = audioKey(next);
     inFlight++;
-    fetchAudio(next).catch(() => failedKeys.add(key)).finally(() => { inFlight--; window.webAhead(); });
+    (window.webRaw || fetchAudio)(next).catch(() => failedKeys.add(key)).finally(() => { inFlight--; window.webAhead(); });
   }
 };
 

@@ -170,7 +170,7 @@ async function makeReady(todo) {
         const i = todo[next++], ck = clipKey(i);
         for (let tries = 0; ; tries++) {
           try {
-            const url = await fetchAudio(i), blob = await (await fetch(url)).blob();
+            const url = await (window.webRaw || fetchAudio)(i), blob = await (await fetch(url)).blob();
             await op("clips", "readwrite", (s) => s.put(blob, ck));
             keys.push(ck); have.add(ck); mine.bytes += blob.size; break;
           } catch (e) {

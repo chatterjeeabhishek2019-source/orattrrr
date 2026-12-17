@@ -2,7 +2,7 @@
 <html lang="en" data-theme="light" class="locked">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, viewport-fit=cover">
 <title>Orattrrr</title>
 <script>try { if (localStorage.getItem("orattrrr.intro") !== new Date().toDateString() && !matchMedia("(prefers-reduced-motion: reduce)").matches) document.documentElement.classList.add("pre"); } catch (e) {}</script>
 <link rel="icon" href="logo.svg" type="image/svg+xml">
@@ -987,6 +987,12 @@ body.picking.arrived { padding-bottom: calc(var(--dockh, 0px) + 90px); }
   .mk .btn { padding: 0 10px; letter-spacing: .06em; }
   .mk footer .mkrow { width: 100%; } .mk footer .mkrow .btn { flex: 1 1 auto; } #mkGo { flex: 1 1 100%; }
 }
+
+/* 17 Dec 2026 (b): nothing on the page may be wider than the phone. A long title on the bookshelf (put there by "Ready with
+   no signal") stayed on one line and stretched the hidden front page, so Android zoomed the whole app out. */
+.hero > *, .stage > *, .recent .rl > *, #shelf .shelfitem > button:first-child { min-width: 0; }
+#shelf .shelfitem > button:first-child b { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.arthead .chip, #contentsList li button.artgo { min-width: 0; overflow-wrap: anywhere; }
 </style>
 </head>
 <body>
@@ -1463,7 +1469,7 @@ $("setExpressive").onchange = () => { S.expressive = $("setExpressive").value ==
 const sampler = new Audio();
 document.querySelectorAll("[data-sample]").forEach((b) => b.onclick = async () => {
   b.disabled = true;
-  try { const r = await post("/api/sample", { speaker: $(b.dataset.sample).value }); sampler.src = URL.createObjectURL(await r.blob()); sampler.play(); }
+  try { const r = await post("/api/sample", { speaker: $(b.dataset.sample).value }); sampler.src = await window.webTone(URL.createObjectURL(await r.blob())); sampler.play(); }
   catch (e) { $("keyState").textContent = e.message; }
   b.disabled = false; refreshState();
 });
@@ -2812,7 +2818,7 @@ async function speakOverview() {
       const words = overviewLang ? { sentences: [clean(text)], translate: overviewLang } : { text };
       const r = await post("/api/read", Object.assign(words, { privacy, speaker: speaker() }));
       if (mine !== token) return;
-      sampler.src = URL.createObjectURL(await r.blob()); sampler.playbackRate = parseFloat($("rate").value);
+      sampler.src = await window.webTone(URL.createObjectURL(await r.blob())); sampler.playbackRate = parseFloat($("rate").value);
       await sampler.play();
       await new Promise((res) => { sampler.onended = res; sampler.onpause = res; });
       if (mine !== token) return;
@@ -3866,5 +3872,6 @@ refreshState(true);
 <script src="webpick.js"></script>
 <script src="webadd.js"></script>
 <script src="webmark.js"></script>
+<script src="webtone.js"></script>
 </body>
 </html>
