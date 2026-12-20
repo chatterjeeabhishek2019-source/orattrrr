@@ -894,7 +894,15 @@
 .chapsheet .menu .chapbar button.chaponly { width: auto; min-height: var(--tap); padding: 0 4px; border: 0; background: none; color: var(--ink); font: var(--capw) var(--cap)/1 var(--ui); letter-spacing: .16em; text-transform: uppercase; text-decoration: underline; text-underline-offset: 4px; white-space: nowrap; }
 .chapsheet .menu .chapbar button.chaponly:hover { padding-left: 4px; }
 .chapsheet .menu .chapbar button.chaponly:disabled { opacity: .4; }
-.chapsheet .chaplist { max-height: none; overflow: visible; overscroll-behavior: auto; }   /* 20 Dec 2026: the sheet scrolls, not the list (a list box of its own caught phone swipes and kept them) */
+/* 20 Dec 2026 (b): the chapter list scrolls on its own between the buttons at the top and the Listen bar at the foot
+   (as before 21 Dec, when it scrolled on the phone); the sheet itself holds still, so no swipe has to be handed on. */
+.chapsheet .bsheet { display: flex; flex-direction: column; }
+.chapsheet .bsheet > * { flex: none; }
+.chapsheet .bsheet > .menu { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.chapsheet .menu > * { flex: none; }
+.chapsheet .menu > .chaplist { flex: 1 1 auto; min-height: 132px; max-height: none; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y; }
+.chapsheet .chapbar, .chapsheet .chapbar[class] { position: static; padding-bottom: 4px; }
+@media (max-width: 720px) { .chapsheet .chapbar { padding-bottom: 4px; } .chapsheet .bsheet .ghostcta { margin-top: 12px; } }
 .chapsheet .menu button.chapall.hidden { display: none; }
 /* 20 Dec 2026: the parts of a book that are not chapters, apart at the foot of the list */
 .chapsheet .chapgroup { display: flex; flex-direction: column; gap: 4px; padding: 22px 2px 10px; border-bottom: var(--hair) solid var(--line); }
