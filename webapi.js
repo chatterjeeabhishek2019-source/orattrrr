@@ -29,6 +29,7 @@ function start() {
       try { WEB.onMarked && WEB.onMarked(m); } catch (err) { console.error(err); }
       return;
     }
+    if (m.type === "gemini-reply") { const w = geminiWaiting.get(m.id); geminiWaiting.delete(m.id); if (w) w(m); return; }
     if (m.type === "jobs-done") { for (const k in BUSY) delete BUSY[k]; if (m.state) keep(m.state); return; }
     if (m.type) { WEB.engine = m.type; WEB.engineError = m.error || ""; WEB.onEngine(); if (m.type === "failed") failAll(m.error); return; }
     if (m.state) keep(m.state);
@@ -494,8 +495,9 @@ async function fitPhoto(file) {
 async function route(url, init) {
   const method = ((init && init.method) || "GET").toUpperCase();
   const headers = Object.assign({}, (init && init.headers) || {});
-  let body = init && init.body != null ? init.body : null;
+  let body = init && init.body != null ? init.body : null, pdfFile = null;
   if (url === "/api/load" && body && /\.pdf$/i.test(body.name || "")) {
+    pdfFile = body;
     if (body.size > 60000000) return json({ error: "The file is larger than 60 MB." }, 400);
     try {
       const got = await pdfPages(body);
@@ -518,6 +520,16 @@ async function route(url, init) {
   const busy = url.startsWith("/api/translate-status") ? BUSY.translate : url.startsWith("/api/proofread-status") ? BUSY.proofread : null;
   if (busy) return json({ state: "running", message: busy.message, done: busy.done || 0, total: busy.total || 0 });
   const reply = await ask(method, url, headers, body);
+  if (pdfFile && reply.ok) {                        // 20 Dec 2026: the PDF is remembered, so its pages can be checked (webproof.js)
+    const j = await reply.json();
+    if (!j.error) {
+      j.pdf = { name: pdfFile.name, size: pdfFile.size, key: pdfFile.name + "|" + pdfFile.size };
+      (j.paras || []).forEach((p) => { if (p.page > 0) p.pdfPage = p.page; });   // a page of this PDF (not of a part added later)
+      WEB.pdfFiles.set(j.pdf.key, pdfFile);
+      while (WEB.pdfFiles.size > 3) WEB.pdfFiles.delete(WEB.pdfFiles.keys().next().value);
+    }
+    return json(j, reply.status);
+  }
   if (reply.status === 400 && (url === "/api/read" || url === "/api/sample" || url === "/api/load" || url === "/api/outline"))
     reply.clone().json().then((j) => { if (j.code === "no_key" && WEB.onNeedKey) WEB.onNeedKey(); }).catch(() => {});
   return reply;
@@ -537,6 +549,13 @@ async function counted(input, init) {
 window.fetch = (input, init) => (typeof input === "string" && input.startsWith("/api/") ? counted(input, init) : realFetch(input, init));
 
 WEB.pdfLines = (file) => pdfPages(file);          // for checking how a PDF is read (tests)
+WEB.pdfFiles = new Map();                          // the PDFs opened most recently: key -> File (webproof.js)
+WEB.pdfjs = async () => { if (typeof pdfjsLib === "undefined") await loadScript(PDFJS); pdfjsLib.GlobalWorkerOptions.workerSrc = PDFWORKER; return pdfjsLib; };
+// a question for Gemini, asked by the worker with its model switching (webproof.js): resolves { status, text, model }
+const geminiWaiting = new Map();
+let geminiSeq = 0;
+WEB.askGemini = (req) => { const id = "g" + (++geminiSeq); const p = new Promise((res) => geminiWaiting.set(id, res)); start().postMessage({ type: "gemini-ask", id, req }); p.id = id; return p; };
+WEB.dropGemini = (id) => { if (worker) worker.postMessage({ type: "gemini-stop", id }); };
 WEB.hasKey = () => { try { return !!JSON.parse(read()).key; } catch (e) { return false; } };
 WEB.savedSettings = () => { try { return JSON.parse(JSON.parse(read()).settings || "{}"); } catch (e) { return {}; } };
 start();

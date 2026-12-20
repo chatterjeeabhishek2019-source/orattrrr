@@ -245,7 +245,7 @@ async function shelfAdd() {
   const kind = pendingKind || "file";
   try {
     await shelfOp("readwrite", (st) => st.put({ key, title: doc.title, kind, added: Date.now(), opened: Date.now(), doc: slim(doc),
-      chapters: (doc.articles || []).filter((a) => a.title !== "Opening pages").length, book: !!doc.book }));
+      chapters: (doc.articles || []).filter((a) => a.title !== "Opening pages" && !a.extra).length, book: !!doc.book }));
     onShelf = true; paintShelfBtn(); renderShelf(); say("Kept on your bookshelf, on this phone.");
   } catch (e) { say("The bookshelf is full or not allowed in this browser: " + (e && e.message ? e.message : e), true); }
 }

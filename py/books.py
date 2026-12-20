@@ -28,6 +28,8 @@ _WORDS = (r"one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirt
           r"seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|first|second|third|fourth|fifth|sixth|seventh|"
           r"eighth|ninth|tenth|last|final")
 NUMBERED = re.compile(r"^(?:chapter|part|book|अध्याय|भाग|অধ্যায়|পর্ব)\s+(?:\d+|[ivxlcdm]+|[०-९]+|[০-৯]+|(?:%s)(?:[-\s](?:%s))?)\b(?!\s+(?:of|and)\b)" % (_WORDS, _WORDS), re.I)
+# 20 Dec 2026: a chapter's label printed on a line of its own above its title ("SECTION 1", "Chapter Four", "Part II", "3")
+LABEL = re.compile(r"^(?:(?:chapter|section|part|book|lesson|unit|अध्याय|भाग|খণ্ড|অধ্যায়|পর্ব)\s+(?:\d{1,3}|[ivxlcdm]{1,6}|[०-९]{1,3}|[০-৯]{1,3}|(?:%s)(?:[-\s](?:%s))?)|\d{1,3}|[ivxlcdm]{1,6})[.:]?$" % (_WORDS, _WORDS), re.I)
 ENDS = ".!?:;।\"”’)…"
 OPENING = "Opening pages"
 
@@ -35,6 +37,59 @@ OPENING = "Opening pages"
 def _norm(t):
     t = re.sub(r"\d+", "#", t.lower())
     return re.sub(r"[^\w#]+", " ", t).strip()
+
+
+# ------------------------------------------------------------------ chapters, and the pages that are not (20 Dec 2026)
+# The user's request: a book is listed by its chapters (a foreword, preface, introduction, prologue or epilogue counts
+# as one). The pages around them, copyright and reprint details, a dedication, the contents list, a note of thanks, an
+# index, references, "about the author", are listed at the foot of the list, unticked, and are never read unless ticked.
+EXTRAS = (   # kind, what the list calls it, the printed titles it goes by (the whole title, case ignored)
+    ("contents", "Contents list", r"(?:table of )?contents(?: at a glance)?|brief contents|विषय[- ]?सूची|अनुक्रम(?:णिका)?"),
+    ("copyright", "Copyright and printing details", r"copyright(?: page)?|imprint|publication data|catalogu?ing.*|colophon"),
+    ("dedication", "Dedication", r"dedication|समर्पण"),
+    ("thanks", "Acknowledgements (note of thanks)", r"acknowledge?ments?|(?:a )?note of thanks|(?:with )?thanks|gratitude|आभार(?: प्रदर्शन)?|कृतज्ञता(?: ज्ञापन)?|धन्यवाद"),
+    ("about", "About the author", r"about the (?:authors?|editors?|translators?|contributors?)|(?:meet )?the authors?|लेखक (?:के बारे में|परिचय)|लेखक-परिचय"),
+    ("alsoby", "Other books and praise", r"(?:also|other (?:books|titles)) by.*|books by.*|by the same author.*|(?:advance )?praise for.*|what (?:people|readers|critics) are saying.*"),
+    ("index", "Index", r"(?:general |subject |name )?index"),
+    ("biblio", "Bibliography and references", r"(?:select(?:ed)? )?bibliography|references|works cited|(?:further|suggested|recommended) reading|sources|resources|संदर्भ(?: ग्रंथ)?(?: सूची)?|ग्रंथ ?सूची"),
+    ("notes", "Notes", r"(?:end ?)?notes|notes (?:and|&) sources|chapter notes|टिप्पणियाँ"),
+    ("glossary", "Glossary", r"glossary|शब्दावली"),
+    ("lists", "Lists of figures or tables", r"list of (?:figures|tables|illustrations|abbreviations|plates|charts|exhibits)|abbreviations"),
+    ("disclaimer", "Disclaimer", r"disclaimer"),
+    ("title", "Title page", r"title page|half[- ]title|cover|frontispiece"),
+)
+EXTRA_LABEL = {k: label for k, label, _ in EXTRAS}
+_EXTRA_RE = [(k, re.compile(r"(?:%s)" % pat, re.I)) for k, _, pat in EXTRAS]
+_BACK = {"index", "biblio", "notes", "about", "alsoby", "thanks", "glossary", "contents"}
+_COPYRIGHT = re.compile(r"©|\(c\) ?\d{4}|\bcopyright\b|all rights reserved|\bISBN\b|first (?:published|edition|printing)|\breprint(?:ed|s)?\b|"
+                        r"printed (?:in|and bound|by)|published by|publisher|library of congress|catalogu?ing|typeset|"
+                        r"सर्वाधिकार|प्रथम संस्करण|संस्करण|मुद्रक|प्रकाशक|पुनर्मुद्रण", re.I)
+_DEDICATION = re.compile(r"^(?:for|to|in (?:loving )?memory|dedicated|this book is dedicated)\b", re.I)
+
+
+def _plain_title(t):                              # a chapter's own label ("Chapter 9: Notes") keeps it a chapter
+    return re.sub(r"[\s.:;,\-–—]+$", "", (t or "").strip()).strip()
+
+
+def extra_by_title(title):
+    """The kind of a page that is not a chapter, from its printed title ("Acknowledgments" -> "thanks"), else None."""
+    t = _plain_title(title)
+    if not t or len(t) > 60:
+        return None
+    for kind, rx in _EXTRA_RE:
+        if rx.fullmatch(t):
+            return kind
+    return None
+
+
+def _copyright_page(text):
+    hits = {m.group(0).lower() for m in _COPYRIGHT.finditer(text[:6000])}
+    return len(hits) >= 2 and len(text) < 6000
+
+
+def _label_case(t):
+    t = t.strip().rstrip(".:")
+    return t[:1].upper() + t[1:].lower() if t.isupper() else t
 
 
 # ------------------------------------------------------------------ PDF
@@ -75,12 +130,98 @@ def strip_furniture(pages):
                 key = _norm(l["t"])
                 if PAGE_NO.match(l["t"].strip()):
                     drop.append(l)
-                elif l["h"] <= body * 1.3 and len(key) >= 2 and seen.get((where, key), 0) >= need:
+                elif l["h"] <= body * 1.3 and len(key) >= 2 and seen.get((where, key), 0) >= need and not _labels_title(l, p["lines"]):
                     drop.append(l)           # the same words at the top (or foot) of three pages or more (two in a short PDF)
         if drop:
             p["lines"] = [l for l in p["lines"] if l not in drop]
             removed += len(drop)
     return pages, removed
+
+
+_CAPS = re.compile(r"^[A-Z]{1,2}(?:\s+[A-Z]{1,2})*$")
+_SMALL_WORDS = {"a", "an", "and", "as", "at", "but", "by", "for", "from", "in", "into", "nor", "of", "on", "or", "over", "the", "to",
+                "up", "upon", "with", "vs", "via"}
+
+
+def _cap_word(w):
+    m = re.search(r"[^\W\d_]", w)
+    return w if not m else w[:m.start()] + w[m.start()].upper() + w[m.start() + 1:].lower()
+
+
+def _title_case(words):
+    out = []
+    for k, w in enumerate(words):
+        low = w.lower()
+        out.append(low if k and low in _SMALL_WORDS else "-".join(_cap_word(p) for p in w.split("-")))
+    return re.sub(r"- ", "-", " ".join(out))
+
+
+def small_caps(pages):
+    """20 Dec 2026: a heading set in small capitals ("GO BEYOND YOUR COMFORT ZONE": each word's first letter in big
+    capitals, the rest in small ones) comes out of a PDF as two lines on one baseline, "G B Y C Z" and "O EYOND OUR
+    OMFORT ONE", read aloud as nonsense. The letters are put back on their words by where they stand, and the heading is
+    written in ordinary title case and kept apart as a heading."""
+    joined = 0
+    for p in pages:
+        lines = p.get("lines") or []
+        caps = [l for l in lines if _CAPS.match(l["t"].strip())]
+        if not caps:
+            continue
+        used = set()
+        for s in lines:
+            t = s["t"].strip()
+            letters = [c for c in t if c.isalpha()]
+            if id(s) in used or len(letters) < 2 or sum(1 for c in letters if c.isupper()) < len(letters) * 0.85:
+                continue
+            base = s["y"] + s["h"]
+            mine = [c for c in caps if c is not s and id(c) not in used and abs(c["y"] + c["h"] - base) <= max(1.5, s["h"] * 0.15)
+                    and c["h"] >= s["h"] * 1.2 and c["x"] >= s["x"] - c["h"] * 3 and c["x"] <= s["x"] + s["w"] + c["h"]]
+            if not mine:
+                continue
+            # where each big letter and each small word starts (spread evenly over their line: a good enough guess)
+            big = []
+            for c in mine:
+                txt = c["t"].strip()
+                for k, ch in enumerate(txt):
+                    if ch.isalpha():
+                        big.append({"x": c["x"] + c["w"] * k / max(1, len(txt)), "ch": ch, "aim": c["h"] * 0.65})
+            step = s["w"] / max(1, len(t))
+            words, pre = [], ""
+            for m in re.finditer(r"\S+", t):
+                w = m.group(0)
+                if not re.search(r"\w", w):            # an opening quote or bracket waits for its word: “ XTENDED”
+                    pre += w
+                    continue
+                words.append({"x": s["x"] + step * m.start(), "t": w, "pre": pre, "ch": ""})
+                pre = ""
+            near = max(c["h"] for c in mine) * 1.3
+            pairs = sorted((abs(w["x"] - (b["x"] + b["aim"])), i, j) for i, b in enumerate(big) for j, w in enumerate(words))
+            took = set()
+            for d, i, j in pairs:                       # the closest pairs first: each letter to one word, each word one letter
+                if d > near or i in took or words[j]["ch"]:
+                    continue
+                words[j]["ch"] = big[i]["ch"]
+                took.add(i)
+            toks = [(w["x"] - 0.01, w["pre"] + w["ch"] + w["t"]) for w in words] + [(b["x"], b["ch"]) for i, b in enumerate(big) if i not in took]
+            text = _title_case([tok for _, tok in sorted(toks)])
+            x0 = min([s["x"]] + [c["x"] for c in mine])
+            x1 = max([s["x"] + s["w"]] + [c["x"] + c["w"] for c in mine])
+            top = min([s["y"]] + [c["y"] for c in mine])
+            s.update(t=text, x=x0, w=x1 - x0, y=top, h=max(c["h"] for c in mine), head=True)
+            used.update(id(c) for c in mine)
+            joined += 1
+        if used:
+            p["lines"] = [l for l in lines if id(l) not in used]
+    return joined
+
+
+def _labels_title(l, lines):
+    """20 Dec 2026: "SECTION 5" at the top of a page with the chapter's title in bigger type under it is the chapter's
+    label, not a running head, though every chapter has one ("Section #" seen on eleven pages)."""
+    if not LABEL.match(l["t"].strip()):
+        return False
+    under = [m for m in lines if m["y"] > l["y"] and m["y"] - (l["y"] + l["h"]) < l["h"] * 4]
+    return bool(under) and min(under, key=lambda m: m["y"])["h"] >= l["h"] * 1.15
 
 
 def _blocks_from_pages(pages, first=1):
@@ -110,12 +251,15 @@ def _blocks_from_pages(pages, first=1):
             if l.get("r") in edges and (p.get("cols") or 1) > 1:
                 left, right = edges[l["r"]]
             t = l["t"].strip()
-            big = l["h"] >= body * 1.3
+            # 20 Dec 2026: 1.3 missed a book's chapter titles set at 1.25 times the text; pages in columns (newspapers) keep 1.3
+            big = l["h"] >= body * (1.3 if (p.get("cols") or 1) > 1 else 1.2)
             box = ("%s:%s" % (n, l["b"])) if l.get("b") else None
             style = (l.get("f") or "", l.get("k") or "")
             new = cur is None
-            if not new and (box != cur.get("box") or (style[0] and prev["style"][0] and style != prev["style"] and not big and not cur["big"])):
+            if not new and (box != cur.get("box") or (style[0] and prev["style"][0] and style != prev["style"] and not big and not cur["big"]
+                                                      and ((p.get("cols") or 1) > 1 or prev["t"].rstrip()[-1:] in ENDS))):
                 new = True                         # a box begins or ends; or the typeface or ink colour changes (13 Dec 2026 d)
+                # (20 Dec 2026: on a page of one column, only where a sentence ends: a line in italics is not a new paragraph)
             if not new:
                 same_page = prev["page"] == n
                 gap = l["y"] - (prev["y"] + prev["h"]) if same_page else 0
@@ -124,6 +268,11 @@ def _blocks_from_pages(pages, first=1):
                 ended = prev["t"].rstrip()[-1:] in ENDS
                 if big != cur["big"] or (big and gap > body * 0.6):
                     new = True
+                elif l.get("head") or prev.get("head") or LABEL.match(t) or LABEL.match(prev["t"].strip()) or (not same_page and len(t) <= 60 and (
+                        CHAPTER_WORD.match(t) or extra_by_title(t))):
+                    new = True                     # "SECTION 5" or "Acknowledgments" opening a page, and the line after a label
+                elif abs(l["h"] - prev["h"]) > max(l["h"], prev["h"]) * 0.2 and (ended or short or len(t) <= 60):
+                    new = True                     # a change of type size: a heading, an epigraph, a quotation
                 elif same_page and gap > max(l["h"], prev["h"]) * 0.75:
                     new = True
                 elif indent and ended:
@@ -135,7 +284,7 @@ def _blocks_from_pages(pages, first=1):
                     new = True                     # a row of a data box or a list: a line short of the box's width ends it
                 elif not same_page and ended and (indent or not prev["t"].rstrip()):
                     new = True
-                elif re.match(r"^(?:[•▪●◦\-–*]|\(?\d{1,2}[.)])\s", t):
+                elif re.match(r"^(?:[•▪●◦\-–*]|\(?\d{1,2}[.)])\s", t) and prev["t"].rstrip()[-1:] not in "-–":
                     new = True
                 elif CHAPTER_WORD.match(t) and len(t) < 60 and ended:
                     new = True
@@ -151,6 +300,11 @@ def _blocks_from_pages(pages, first=1):
             prev = dict(l, page=n, t=t, right=right, style=style)
     for b in blocks:
         b["t"] = re.sub(r"\s+", " ", extract.clean(b["t"])).strip()
+        # 20 Dec 2026: two paragraphs run together in the file, "hitters.As a stock trader": the space put back
+        b["t"] = re.sub(r"(?<=[a-z\u2019\"”)][.!?])(?=[A-Z\u201c][a-z])|(?<=[a-z][.!?][\"”\u2019])(?=[A-Z][a-z])", " ", b["t"])
+        # and "trading:respect risk", "Scenario A.You bought": a word after a colon, or after a lone capital's full stop
+        b["t"] = re.sub(r"(?<![a-z])(?!https?:|mailto:|ftp:)([a-z]{3,}):(?=[a-z]{3})", r"\1: ", b["t"])
+        b["t"] = re.sub(r"(?<=\b[A-Z][.])(?=[A-Z][a-z]{2})(?<!\b[A-Z][.][A-Z][.])", " ", b["t"])
         chars = b.pop("chars")
         b["style"] = max(chars, key=chars.get) if chars else ("", "")
     return [b for b in blocks if b["t"]]
@@ -208,6 +362,104 @@ def _heading_starts(blocks):
     return []
 
 
+def _label_starts(blocks):
+    """20 Dec 2026: chapters that open with a small label on a line of its own ("SECTION 1", "Chapter Four") and their
+    title in big type under it. The label may be no bigger than the text, so the big-heading rule above misses them."""
+    seen, starts = set(), []
+    for i, b in enumerate(blocks):
+        if b["page"] in seen:
+            continue
+        seen.add(b["page"])
+        nxt = blocks[i + 1] if i + 1 < len(blocks) else None
+        if len(b["t"]) <= 30 and (LABEL.match(b["t"]) or CHAPTER_WORD.match(b["t"]) and len(b["t"].split()) <= 2) \
+                and nxt and nxt["page"] == b["page"] and nxt["big"] and len(nxt["t"]) <= 120 and not LABEL.match(nxt["t"].strip()):
+            starts.append((i, _label_case(b["t"]) + ": " + nxt["t"]))
+    return starts if len(starts) >= 2 else []
+
+
+CONTENTS_HEAD = re.compile(r"^(?:table of )?contents|^brief contents$|^विषय[- ]?सूची$|^अनुक्रम(?:णिका)?$", re.I)
+_TRAIL = re.compile(r"(?:\s*[.·…_]{2,}\s*|\s{2,}|\s+)(?:\d{1,4}|[ivxlcdm]{1,6})$", re.I)   # dot leaders and a page number
+
+
+def _contents_entries(pages, first=1):
+    """The book's own printed contents page (20 Dec 2026): [{"label", "title"}], and the number of its last page.
+    A label on a line of its own ("SECTION 1", "INTRODUCTION") is joined to the title under it."""
+    limit = max(8, min(40, len(pages) // 4))
+    for k, p in enumerate(pages[:limit]):
+        lines = sorted(p["lines"], key=lambda l: l["y"])
+        head = next((l for l in lines[:2] if CONTENTS_HEAD.match(l["t"].strip()) and len(l["t"].strip()) <= 30), None)
+        if not head:
+            continue
+        rest, last = lines[lines.index(head) + 1:], k
+        for q in range(k + 1, min(len(pages), k + 5)):      # a contents list that runs on: short lines ending in page numbers
+            more = [l for l in pages[q]["lines"] if l["t"].strip()]
+            if len(more) < 4 or sum(1 for l in more if len(l["t"]) <= 80) < len(more) * 0.8 \
+                    or sum(1 for l in more if _TRAIL.search(l["t"].strip())) < len(more) * 0.5:
+                break
+            rest += sorted(more, key=lambda l: l["y"])
+            last = q
+        plain = [l["t"].strip() for l in rest if l["t"].strip() and not LABEL.match(l["t"].strip())]
+        numbered = sum(1 for t in plain if _TRAIL.search(t)) >= max(1, len(plain) * 0.5)
+        entries, label = [], None
+        for n, l in enumerate(rest):
+            t = l["t"].strip()
+            if not t or len(t) > 140:
+                continue
+            nxt = rest[n + 1] if n + 1 < len(rest) else None
+            if LABEL.match(t):
+                if label:
+                    entries.append({"label": "", "title": label["t"]})
+                label = {"t": t, "x": l["x"]}
+                continue
+            if CHAPTER_WORD.match(t) and len(t.split()) <= 2 and nxt and nxt["x"] > l["x"] + 8 and not LABEL.match(nxt["t"].strip()):
+                if label:
+                    entries.append({"label": "", "title": label["t"]})
+                label = {"t": t, "x": l["x"]}       # "INTRODUCTION" over its indented title
+                continue
+            title = _TRAIL.sub("", t).strip() if numbered and not LABEL.match(t) else t
+            if not title:
+                continue
+            entries.append({"label": label["t"] if label else "", "title": title})
+            label = None
+        if label:
+            entries.append({"label": "", "title": label["t"]})
+        if len(entries) >= 2:
+            return entries, pages[last].get("n") or last + first
+    return None, None
+
+
+def _same_title(want, text):
+    a, b = _norm(want), _norm(text)
+    return bool(a) and bool(b) and (a == b or (len(a) >= 8 and b.startswith(a)) or (len(b) >= 12 and a.startswith(b)))
+
+
+def _contents_starts(pages, blocks, first=1):
+    """Chapters found by matching the book's printed contents to the headings at the top of its pages."""
+    entries, after = _contents_entries(pages, first)
+    if not entries:
+        return []
+    rank, seen = [], {}
+    for b in blocks:
+        rank.append(seen.get(b["page"], 0))
+        seen[b["page"]] = rank[-1] + 1
+    starts, j = [], 0
+    for e in entries:
+        for i in range(j, len(blocks)):
+            b = blocks[i]
+            if b["page"] <= after or rank[i] > 3:
+                continue
+            label_here = e["label"] and i and blocks[i - 1]["page"] == b["page"] and _same_title(e["label"], blocks[i - 1]["t"])
+            if _same_title(e["title"], b["t"]) or (e["label"] and _same_title(e["label"] + " " + e["title"], b["t"])):
+                at = i - 1 if label_here else i
+                if starts and starts[-1][0] >= at:
+                    break
+                title = e["title"] if not e["label"] else _label_case(e["label"]) + ": " + e["title"]
+                starts.append((at, title))
+                j = i + 1
+                break
+    return starts if len(starts) >= max(2, len(entries) * 0.5) else []
+
+
 def _titled(blocks, starts):
     """A chapter's title: its heading, plus the next line when that is a big title too ("Chapter 1" + "The Beginning")."""
     out = []
@@ -220,10 +472,72 @@ def _titled(blocks, starts):
     return out
 
 
-def chapters(texts_and_pages, starts, ocr=False):
-    """texts_and_pages: [(page, text)]; starts: [(index, title)]. -> blocks for extract.build, and the articles.
-    ocr: the text was read from pictures (a scanned book), so amounts are checked and the chapters are not "verified"."""
+def _front_starts(tp, starts, groups=None):
+    """20 Dec 2026: the pages before the first chapter, cut where each begins: the title page, copyright and reprint
+    details, a dedication, the contents, a foreword or preface. Returns starts as (index, title, kind); kind None is a
+    chapter. groups: what counts as one page (the page number; an EPUB's file)."""
+    first = starts[0][0] if starts else 0
+    if first <= 0:
+        return starts
+    key = groups or [p for p, _ in tp]
+    pages = []
+    for i in range(first):
+        if pages and key[i] == key[pages[-1][0]]:
+            pages[-1].append(i)
+        else:
+            pages.append([i])
+    found = []
+    for idx in pages:
+        head = tp[idx[0]][1].strip()
+        text = " ".join(tp[i][1] for i in idx)
+        kind = extra_by_title(head) if len(head) <= 60 else None
+        title = head if kind else None
+        if not kind and _copyright_page(text):
+            kind = "copyright"
+        elif not kind and len(head) <= 40 and CHAPTER_WORD.match(head) and head[-1:] not in ".!?,;":
+            found.append((idx[0], head, None))           # a foreword, a preface, an introduction: a chapter
+            continue
+        elif not kind and len(text) <= 260 and _DEDICATION.match(text):
+            kind = "dedication"
+        elif not kind and len(text) <= 400:
+            kind = "title"                              # a short page: the title page, a half-title, an epigraph
+        if kind:
+            if found and found[-1][2] == kind and kind != "contents":
+                continue                                # the same kind runs on (two pages of copyright details)
+            found.append((idx[0], title or EXTRA_LABEL[kind], kind))
+        elif not found:
+            found.append((idx[0], OPENING, None))       # long text with no heading: kept as a chapter, to be safe
+    return [s for s in found if s[0] < first] + [s for s in starts if s[0] >= first] if found else starts
+
+
+def _back_starts(tp, starts, groups=None):
+    """Pages after the chapters that are not chapters (an index, notes, references, about the author, a note of thanks)
+    found by their title at the top of a page, when the contents did not list them (20 Dec 2026)."""
+    if not starts:
+        return starts
+    key = groups or [p for p, _ in tp]
+    have = {s[0] for s in starts}
+    extra = []
+    for i in range(starts[-1][0] + 1, len(tp)):
+        if i in have or key[i] == key[i - 1]:
+            continue
+        t = tp[i][1].strip()
+        kind = extra_by_title(t) if len(t) <= 40 else None
+        if kind in _BACK:
+            extra.append((i, t, kind))
+    return sorted(starts + extra, key=lambda s: s[0])
+
+
+def chapters(texts_and_pages, starts, ocr=False, groups=None):
+    """texts_and_pages: [(page, text)]; starts: [(index, title)] or [(index, title, kind)]. -> blocks for extract.build,
+    and the articles. ocr: the text was read from pictures (a scanned book), so amounts are checked and the chapters are
+    not "verified". Each article that is not a chapter carries "extra": its kind (20 Dec 2026)."""
     out, arts = [], []
+    starts = [tuple(s) if len(s) == 3 else (s[0], s[1], None) for s in starts]
+    if starts:
+        starts = _back_starts(texts_and_pages, _front_starts(texts_and_pages, starts, groups), groups)
+    kinds = {s[0]: s[2] for s in starts}
+    starts = [(s[0], s[1]) for s in starts]
     marks = dict(starts)
     first = starts[0][0] if starts else len(texts_and_pages)
     if first > 0 and starts:
@@ -242,6 +556,8 @@ def chapters(texts_and_pages, starts, ocr=False):
             n = len(arts)
             title = marks[i]
             arts.append({"title": title, "page": page, "verified": not ocr})
+            if kinds.get(i):
+                arts[-1]["extra"] = kinds[i]
             out.append((page, False, title, n, True))
             if _fits(title, text) or _norm(text) == _norm(title):
                 # the heading itself is the title; a second title line joined into it is not read twice
@@ -249,6 +565,22 @@ def chapters(texts_and_pages, starts, ocr=False):
                     skip_next = True
                 continue
         out.append((page, ocr, text, n, False))
+    # what a chapter from the book's own contents (or EPUB contents) is called tells what it is
+    text_of = {}
+    for item in out:
+        if len(item) > 3 and not item[4]:
+            text_of[item[3]] = text_of.get(item[3], "") + " " + item[2]
+    seen_chapter = False
+    for k, a in enumerate(arts):
+        if "extra" not in a:
+            kind = extra_by_title(a["title"]) if a["title"] != OPENING else None
+            if not kind and not seen_chapter and _copyright_page(text_of.get(k, "")):
+                kind = "copyright"
+            if kind == "contents" and seen_chapter and "अनुक्रमणिका" in a["title"]:
+                kind = "index"                          # अनुक्रमणिका at the back of a book is its index
+            if kind:
+                a["extra"] = kind
+        seen_chapter = seen_chapter or "extra" not in a
     return out, arts
 
 
@@ -260,11 +592,18 @@ def book_document(title, pages, outline=None, ocr=False, first=1, need=2):
             W, H = 1000.0, 1000.0 * (p.get("h") or 1) / (p.get("w") or 1)
             p["w"], p["h"] = W, H
             p["lines"] = [dict(l, x=l["x"] * W, y=l["y"] * H, w=l["w"] * W, h=l["h"] * H) for l in p.get("lines") or []]
+    if not ocr:
+        small_caps(pages)
     pages, removed = strip_furniture(pages)
     blocks = _blocks_from_pages(pages, first)
     if not blocks:
         raise extract.LoadError("No print could be read on these pages." if ocr else "This PDF has no text in it.")
-    starts = _outline_starts(blocks, outline or [], len(pages), need) or _heading_starts(blocks)
+    how = "outline" if _outline_starts(blocks, outline or [], len(pages), need) else ""
+    starts = _outline_starts(blocks, outline or [], len(pages), need)
+    if not starts:                                 # 20 Dec 2026: the printed contents page, then labels over titles
+        starts = _contents_starts(pages, blocks, first)
+        how = "contents" if starts else ""
+    starts = starts or _label_starts(blocks) or _heading_starts(blocks)
     paper = not starts and any((p.get("cols") or 1) >= 3 for p in pages)
     if paper:
         starts = _headline_starts(blocks)
@@ -299,9 +638,7 @@ def book_document(title, pages, outline=None, ocr=False, first=1, need=2):
         if extra:
             notes.append(". ".join(e[0].upper() + e[1:] for e in extra) + ".")
     elif arts:
-        notes.append("Split into %d chapter%s%s. Tick the ones you want, then press Read selected."
-                     % (len([a for a in arts if a["title"] != OPENING]), "" if len(arts) == 1 else "s",
-                        " from the book's own contents" if outline and _outline_starts(blocks, outline, len(pages), need) else ""))
+        notes.append(split_note(arts, {"outline": " from the book's own contents", "contents": " from the book's printed contents page"}.get(how, "")))
     if extract.looks_garbled(" ".join(b["t"] for b in blocks[:400])):
         notes.append("This text looks garbled. The file may use an old Hindi font that cannot be read reliably.")
     doc = extract.build(title, "file", items, notes)
@@ -309,6 +646,17 @@ def book_document(title, pages, outline=None, ocr=False, first=1, need=2):
         doc["articles"] = arts
         doc["book"] = not paper
     return doc
+
+
+def split_note(arts, how=""):
+    """The note under a book's title: how many chapters, and what is left out unless ticked (20 Dec 2026)."""
+    n = len([a for a in arts if a["title"] != OPENING and not a.get("extra")])
+    x = len([a for a in arts if a.get("extra")])
+    out = "Split into %d chapter%s%s." % (n, "" if n == 1 else "s", how)
+    if x:
+        out += " %d other part%s (copyright and printing details, contents, thanks, index and the like) %s listed but not read unless ticked." % (
+            x, "" if x == 1 else "s", "is" if x == 1 else "are")
+    return out + " Tick the ones you want, then press Read selected."
 
 
 def _headline_starts(blocks):
@@ -558,8 +906,7 @@ def split_by_headings(doc, levels=None):
     new = extract.build(doc["title"], doc.get("source", "file"), items, doc.get("notes"))
     new["articles"] = arts
     new["book"] = True
-    new["notes"] = list(doc.get("notes") or []) + ["Split into %d chapters. Tick the ones you want, then press Read selected."
-                                                     % len([a for a in arts if a["title"] != OPENING])]
+    new["notes"] = list(doc.get("notes") or []) + [split_note(arts)]
     return new
 
 
@@ -808,9 +1155,8 @@ def epub_document(data, title):
         good = [(i, t) for i, t in heads if len(t) <= 120]
     if len(good) < 2:
         good = []
-    items, arts = chapters(texts_clean, good)
-    notes = ["Split into %d chapters from the book's own contents. Tick the ones you want, then press Read selected."
-             % len([a for a in arts if a["title"] != OPENING])] if arts else []
+    items, arts = chapters(texts_clean, good, groups=[n for n, _ in texts])      # an EPUB's pages: its files
+    notes = [split_note(arts, " from the book's own contents")] if arts else []
     doc = extract.build(re.sub(r"\s+", " ", book_title).strip(), "file", [it for it in items if it[2]], notes)
     if arts:
         doc["articles"] = arts

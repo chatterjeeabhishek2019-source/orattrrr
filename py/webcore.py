@@ -720,6 +720,19 @@ def explain_gemini(code, msg):
 
 _spent = {}                                        # model -> time its free quota ran out: skipped for a while
 
+# 20 Dec 2026: a PDF's pages checked against its text (webproof.js). Quick, careful readers first; the worker moves a
+# request on to the next model whenever one is slow or busy, and the first good answer wins.
+CHECKERS = ("gemini-3.8-flash", "gemini-3.5-flash", "gemini-4-hydrogen", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-flash-latest")
+
+
+def page_check_models():
+    return json.dumps(arrange.model_order(CHECKERS, _spent, server.time.time()))
+
+
+def note_spent(spent_json):
+    for x in json.loads(spent_json or "[]"):
+        _spent[x] = server.time.time()
+
 
 def _post_gemini(data, timeout=60000, models=None):
     """(status, text) of the first model that answers. A model whose free quota is used up (429), that is busy (503),

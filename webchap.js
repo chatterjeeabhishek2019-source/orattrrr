@@ -49,8 +49,12 @@ async function putFull(rec) {                      // the 15 books used most rec
 }
 
 // ------------------------------------------------------------------ the chapters chosen, as a document of their own
-const chapterCount = (d) => (d.articles || []).filter((a) => a.title !== OPENING).length;
-const isWholeBook = (d) => !!(d && d.book && !d.fullKey && !d.scanBook && chapterCount(d) >= 2);
+// 20 Dec 2026: a part that is not a chapter (copyright and reprints, contents, a note of thanks, an index...) carries
+// "extra" (books.py). It is listed apart, at the foot, unticked, and never read unless ticked.
+const isExtra = (a) => !!(a && a.extra);
+const chapterCount = (d) => (d.articles || []).filter((a) => a.title !== OPENING && !isExtra(a)).length;
+const extraCount = (d) => (d.articles || []).filter(isExtra).length;
+const isWholeBook = (d) => !!(d && d.book && !d.fullKey && !d.scanBook && (chapterCount(d) >= 2 || (chapterCount(d) >= 1 && extraCount(d) >= 1)));
 function lengthOf(d, a) {                          // characters in chapter a
   return d.paras.reduce((n, p) => n + (p.article === a ? p.sentences.join(" ").length : 0), 0);
 }
@@ -67,9 +71,11 @@ function subset(full, chosen, fullKey) {
   d.articles = keep.map((a) => full.articles[a]);
   d.pages = [...new Set(d.paras.map((p) => p.page))].sort((a, b) => a - b);
   d.fullKey = fullKey; d.chosen = keep; d.allChapters = full.articles.length;
-  const open = keep.filter((a) => full.articles[a].title !== OPENING).length, total = chapterCount(full);
+  const open = keep.filter((a) => full.articles[a].title !== OPENING && !isExtra(full.articles[a])).length, total = chapterCount(full);
   d.notes = (full.notes || []).filter((n) => !/^Split into \d+ chapter/.test(n));
   if (open < total) d.notes = d.notes.concat(open + " of the book's " + total + " chapters " + (open === 1 ? "is" : "are") + " open. The others are kept on this phone, unopened: press Add chapters to open more.");
+  const shut = full.articles.filter((a, k) => isExtra(a) && !at.has(k)).length;
+  if (shut) d.notes = d.notes.concat(shut + " part" + (shut === 1 ? "" : "s") + " that " + (shut === 1 ? "is" : "are") + " not a chapter (copyright and printing details, contents, thanks, index and the like) " + (shut === 1 ? "is" : "are") + " left out. Add chapters lists " + (shut === 1 ? "it" : "them") + ".");
   return d;
 }
 // A scanned book chosen before it was read: its places are kept by page and line on the page, so they last.
@@ -102,7 +108,11 @@ function pick(items, opts) {
   quick.append(all, none); menu.appendChild(quick);
   const list = el("div", "chaplist"), boxes = [];
   items.forEach((it, k) => {
-    const row = el("label", "chaprow");
+    if (it.extra && !(k && items[k - 1].extra)) {     // the parts that are not chapters, under a heading of their own
+      const h = el("div", "chapgroup"); h.append(el("b", "", "Not chapters"), el("small", "", "Copyright, contents, thanks, index and the like. Not read unless ticked."));
+      list.appendChild(h);
+    }
+    const row = el("label", "chaprow" + (it.extra ? " chapextra" : ""));
     const c = document.createElement("input"); c.type = "checkbox"; c.checked = ticked.has(k); boxes.push(c);
     const t = el("span", "chapt"); t.append(el("b", "", it.title)); if (it.note) t.append(el("small", "", it.note));
     row.append(c, t); list.appendChild(row);
@@ -116,29 +126,38 @@ function pick(items, opts) {
     const n = boxes.filter((b) => b.checked).length;
     go.disabled = !n;
     go.textContent = !n ? "Tick the chapters you want" : (opts.adding ? "Open these " : "Open ") + n + (n === 1 ? " chapter" : " chapters");
-    whole.textContent = "Open all " + items.length;
-    whole.classList.toggle("hidden", n === items.length);
+    const mains = items.filter((it) => !it.extra).length;
+    whole.textContent = "Open all " + mains + (mains < items.length ? " chapters" : "");
+    whole.classList.toggle("hidden", items.every((it, k) => boxes[k].checked === !it.extra));
   }
-  all.onclick = () => { boxes.forEach((b) => { b.checked = true; }); paint(); };
+  all.textContent = items.some((it) => it.extra) ? "Tick all chapters" : "Tick all";
+  all.onclick = () => { boxes.forEach((b, k) => { b.checked = !items[k].extra || b.checked; }); paint(); };
   none.onclick = () => { boxes.forEach((b) => { b.checked = false; }); paint(); };
   paint();
   return new Promise((resolve) => {
     waiting = resolve;
     go.onclick = () => { const got = boxes.map((b, k) => (b.checked ? k : -1)).filter((k) => k >= 0); sheetClose("chapSheet"); settle(got); };
-    whole.onclick = () => { sheetClose("chapSheet"); settle(items.map((_, k) => k)); };
+    whole.onclick = () => { sheetClose("chapSheet"); settle(items.map((it, k) => (it.extra ? -1 : k)).filter((k) => k >= 0)); };
     sheetOpen("chapSheet");
     sheet.querySelector(".bsheet").scrollTop = 0;
   });
 }
 window.webPickChapters = (items, opts) => pick(items, opts || {});
+// The chapters first, numbered as the book counts them; then the parts that are not chapters. Returned with "at": the
+// article each row stands for, so a choice is told in the book's own numbers whatever the order shown.
 function itemsOf(full) {
-  return full.articles.map((a, k) => {
+  let num = 0;
+  const rows = full.articles.map((a, k) => {
     const chars = lengthOf(full, k), bits = [];
     if (a.page && full.pages && full.pages.length > 1) bits.push("page " + a.page);
     bits.push(minutes(chars, true));
-    return { title: a.title === OPENING ? "Opening pages (title, contents, preface)" : (k + (full.articles[0].title === OPENING ? 0 : 1)) + ". " + clean(a.title), note: bits.join(" · ") };
+    if (isExtra(a)) return { at: k, extra: a.extra, title: clean(a.title), note: bits.join(" · ") };
+    return { at: k, title: a.title === OPENING ? "Opening pages" : ++num + ". " + clean(a.title), note: bits.join(" · ") };
   });
+  return rows.filter((r) => !r.extra).concat(rows.filter((r) => r.extra));
 }
+const asArticles = (rows, got) => (got ? got.map((i) => rows[i].at) : got);
+const asRows = (rows, arts) => new Set(rows.map((r, i) => (arts.has(r.at) ? i : -1)).filter((i) => i >= 0));
 
 // ------------------------------------------------------------------ a book arrives: choose first
 const pageShow = show;
@@ -153,9 +172,10 @@ async function chooseFirst(full, how) {
   const fullKey = B.docKey(full), kind = pendingKind;
   heroBusy("Choose the chapters to open…");
   putFull({ key: fullKey, title: full.title, doc: B.slim(full), used: Date.now() }).catch(() => {});
-  const got = await pick(itemsOf(full), {
-    intro: "“" + clean(full.title) + "” has " + chapterCount(full) + " chapters. Tick the ones to open now: only they are shown, read and kept. The others wait on this phone, unopened; press Add chapters to open more later.",
-  });
+  const rows = itemsOf(full), x = extraCount(full);
+  const got = asArticles(rows, await pick(rows, {
+    intro: "“" + clean(full.title) + "” has " + chapterCount(full) + " chapter" + (chapterCount(full) === 1 ? "" : "s") + (x ? ", and " + x + " other part" + (x === 1 ? "" : "s") + " listed at the foot (copyright, contents, thanks, index and the like), which " + (x === 1 ? "is" : "are") + " not read unless you tick " + (x === 1 ? "it" : "them") : "") + ". Tick the chapters to open now: only they are shown, read and kept. The rest wait on this phone, unopened; press Add chapters to open more later.",
+  }));
   if (!got) { resetZone(); say("Nothing was opened. Choose the book again to pick its chapters."); return; }
   pendingKind = kind;
   show(subset(full, got, fullKey), how);
@@ -177,14 +197,15 @@ async function addChapters(extra, then) {
   const rec = await getFull(doc.fullKey);
   if (!rec) return say("The whole book is no longer kept on this phone (the 15 used most recently are). Open the book file again to choose its chapters.", true);
   const full = rec.doc;
-  const got = extra ? [...new Set(doc.chosen.concat(extra))] : await pick(itemsOf(full), {
-    intro: "Tick the chapters to have open. Those already open are ticked; untick one to close it (it stays on this phone).", ticked: new Set(doc.chosen), adding: true });
+  const rows = itemsOf(full);
+  const got = extra ? [...new Set(doc.chosen.concat(extra))] : asArticles(rows, await pick(rows, {
+    intro: "Tick the chapters to have open. Those already open are ticked; untick one to close it (it stays on this phone).", ticked: asRows(rows, new Set(doc.chosen)), adding: true }));
   if (!got || !got.length) return;
   rec.used = Date.now(); putFull(rec).catch(() => {});
   stop();
   show(subset(full, got, doc.fullKey), { keep: true });
   if (B.onShelf()) B.shelfAdd();                   // the bookshelf keeps the chapters now open
-  const n = got.filter((a) => full.articles[a].title !== OPENING).length;
+  const n = got.filter((a) => full.articles[a].title !== OPENING && !isExtra(full.articles[a])).length;
   say(n + " of the book's " + chapterCount(full) + " chapters " + (n === 1 ? "is" : "are") + " open now.");
   if (then) then();
 }

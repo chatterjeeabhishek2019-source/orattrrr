@@ -44,7 +44,7 @@ function inArticles(d) {                           // a text without articles be
 // piece: which of the articles found on the scan continues it (null: all of it); the others become new articles.
 function combine(d, add, to, piece) {
   const parts = partsOf(d), off = span(parts), got = partsOf(add);
-  const paged = (p) => Object.assign({}, p, { page: (p.page || 1) + off });
+  const paged = (p) => { const q = Object.assign({}, p, { page: (p.page || 1) + off }); delete q.pdfPage; return q; };
   const out = Object.assign({}, d, { parts: parts.concat(got), added: (d.added || 0) + 1, baseKey: B.key(), proofread: true, proofTried: true });
   ["layout", "photos", "planned", "closeups", "failed_proof"].forEach((k) => delete out[k]);
   out.notes = (d.notes || []).concat((add.notes || []).filter((n) => !(d.notes || []).includes(n)));
@@ -122,9 +122,9 @@ function swap(r) {                                 // r: { doc, at, count, first
 
 // ------------------------------------------------------------------ the status line, with what can be pressed
 const pick = document.createElement("input");
-pick.type = "file"; pick.multiple = true; pick.accept = "image/*,.heic,.heif,application/pdf,.pdf"; pick.className = "hidden"; pick.id = "addScanFile";
+pick.type = "file"; pick.multiple = true; pick.accept = "image/*,.heic,.heif,application/pdf,.pdf,.epub,.docx,.odt,.txt,.md,.html,.htm"; pick.className = "hidden"; pick.id = "addScanFile";
 document.body.appendChild(pick);
-const mkBtn = (id) => { const b = el("button", "btn addscan", "Add a photo or scan"); b.type = "button"; b.id = id; b.onclick = begin; return b; };
+const mkBtn = (id) => { const b = el("button", "btn addscan", "Add a photo, scan or file"); b.type = "button"; b.id = id; b.onclick = begin; return b; };
 const topBtn = mkBtn("addScan"), endBtn = mkBtn("addScanEnd");
 const box = el("div", "proofbanner addbox hidden"); box.id = "addBox"; box.setAttribute("role", "status");
 $("addLinkForm").after(topBtn); topBtn.after(box); $("doc").after(endBtn);
@@ -139,7 +139,7 @@ let epoch = 0, job = null;                         // job: the scan being read, 
 const alive = (j) => job === j && j.epoch === epoch;
 function drop(text, kind) { job = null; tell(text || "", kind || "done"); topBtn.disabled = endBtn.disabled = false; if (text) say(text, kind === "fail"); }
 function begin() {
-  if (!doc || doc.book) return;
+  if (!doc) return;
   if (job) return say("One is being added already. It can be followed under the title.", true);
   pick.value = ""; pick.click();
 }
@@ -163,14 +163,16 @@ async function addFiles(files) {
       if (!alive(j)) return;
       if (!d) return drop("Not added.");
       if (d.error) throw new Error(d.error);
-      if (d.book) throw new Error("“" + f.name + "” is a whole book. Open it by itself from the front page.");
+      if (d.book && many) throw new Error("“" + f.name + "” is a whole book. Add it by itself.");
+      if (!IMG.test(f.name)) j.kind = "file";
       docs.push(d);
     }
     j.add = many ? await joinDocs(docs, { partial: true }) : docs[0];
     if (!alive(j)) return;
     if (!(j.add.paras || []).some((p) => p.sentences.join("").trim())) throw new Error("No words could be read in it. Try a closer, sharper photo.");
-    tell("Your scan is read. Where does it go?", "done", [["Choose", () => askWhere(j), true], stop1]);
-    say("Your scan is read. Choose where it goes.");
+    j.name = many ? files.length + " scans" : files[0].name.replace(/\.[a-z0-9]+$/i, "");
+    tell("“" + clean(j.add.title || j.name) + "” is read. What should happen to it?", "done", [["Choose", () => askWhere(j), true], stop1]);
+    say("It is read. Choose what happens to it.");
     askWhere(j);
   } catch (e) { if (job === j) drop("The scan could not be added: " + (/cannot identify image|Could not read this file/i.test(e.message) ? "this file is not a photo or PDF that can be opened." : e.message), "fail"); }
 }
@@ -181,12 +183,20 @@ function menuOf(intro) {
   const m = sheet.querySelector(".menu"); m.innerHTML = ""; m.appendChild(el("p", "soft savewhat", intro));
   return (label, note, fn) => { const b = el("button"); b.type = "button"; b.append(label); if (note) b.appendChild(el("small", "", note)); b.onclick = fn; m.appendChild(b); };
 }
+const reading = () => qpos >= 0 && queue.length > 0;
 function askWhere(j) {
   if (!alive(j)) return;
   const found = arts(j.add), go = (to, piece) => { sheetClose("addSheet"); settle(j, to, piece); };
   const words = j.add.paras.filter((p) => !p.headline).map((p) => p.sentences.join(" ")).join(" ").slice(0, 110);
-  const add = menuOf(found.length > 1 ? found.length + " articles were found on it: " + found.map((a) => "“" + clean(a.title) + "”").join(", ") + "." : "It begins: “" + (found.length && !found[0].continued ? clean(found[0].title) + ". " : "") + words + "…”");
-  add(found.length > 1 ? "Add them as " + found.length + " new articles" : "A new article", "at the end", () => go(null));
+  // a whole book, or anything while a book is open, can only be opened on its own (a book's chapters stay its own)
+  const own = !!(j.add.book || doc.book);
+  sheet.querySelector(".kick").textContent = own ? "Open it on its own" : "Add to this page, or open it on its own";
+  const add = menuOf(j.add.book ? "“" + clean(j.add.title) + "” is a whole book: it opens on its own, and its chapters are chosen then." :
+    found.length > 1 ? found.length + " articles were found on it: " + found.map((a) => "“" + clean(a.title) + "”").join(", ") + "." : "It begins: “" + (found.length && !found[0].continued ? clean(found[0].title) + ". " : "") + words + "…”");
+  if (reading()) add("Open it on its own when this reading ends", "the reading goes on till then", () => { sheetClose("addSheet"); later(j); });
+  add("Open it on its own now", reading() ? "this reading stops" : "", () => { sheetClose("addSheet"); job = null; tell(""); topBtn.disabled = endBtn.disabled = false; openOwn(j.add, j.kind, false); });
+  if (own) { add("Don’t open it", "", () => { sheetClose("addSheet"); drop("Not opened."); }); sheetOpen("addSheet"); return; }
+  add(found.length > 1 ? "Add them here as " + found.length + " new articles" : "Add it here as a new article", "at the end of this page", () => go(null));
   if (!arts(doc).length) add("It continues this text", "at the end", () => go("all"));
   arts(doc).forEach((a, n) => add("Continues “" + clean(a.title) + "”", unit(1) + " " + (n + 1), () => {
     if (found.length < 2) return go(n, null);
@@ -197,6 +207,41 @@ function askWhere(j) {
   add("Don’t add it", "", () => { sheetClose("addSheet"); drop("Not added."); });
   sheetOpen("addSheet");
 }
+// ------------------------------------------------------------------ opened on its own: now, or when the reading ends
+let nextUp = null;                                 // { doc, kind, title }: opens by itself once this reading ends
+function openOwn(d, kind, play) {
+  const before = doc;
+  loaded(Promise.resolve(new Response(JSON.stringify(d), { headers: { "Content-Type": "application/json" } })), kind || "photo").then(() => {
+    if (!play || !doc || doc === before) return;   // a whole book waits for its chapters to be chosen: no reading yet
+    setTimeout(() => {
+      if (!privacy || $("readAll").disabled) return;
+      sheetClose("disc"); npOpen(); $("readAll").click();
+    }, 600);
+    [1700, 2800].forEach((ms) => setTimeout(() => { if (qpos >= 0 && $("disc").classList.contains("open")) sheetClose("disc"); }, ms));   // "Begin listening" is not needed: it has begun
+  });
+}
+function later(j) {
+  nextUp = { doc: j.add, kind: j.kind, title: clean(j.add.title || j.name) };
+  job = null; topBtn.disabled = endBtn.disabled = false;
+  tellNext(); say("“" + nextUp.title + "” opens on its own when this reading ends.");
+}
+function tellNext() {
+  if (!nextUp) return;
+  tell("“" + nextUp.title + "” opens on its own when this reading ends.", "done", [
+    ["Open it now", () => { const n = nextUp; nextUp = null; tell(""); openOwn(n.doc, n.kind, false); }],
+    ["Cancel", () => { nextUp = null; tell(""); say("It will not be opened."); }]]);
+}
+const pageFinish = finish;
+finish = function () {                             // eslint-disable-line no-global-assign
+  const out = pageFinish.apply(this, arguments);
+  if (nextUp) {
+    const n = nextUp; nextUp = null;
+    say("This reading has ended. Opening “" + n.title + "”…");
+    setTimeout(() => openOwn(n.doc, n.kind, true), 1200);
+  }
+  return out;
+};
+
 // ------------------------------------------------------------------ checked against the photo, then joined
 async function ask(path, body, j, label) {
   const s0 = await (await post(path, body)).json();
@@ -266,7 +311,8 @@ const pageShow = show;
 show = function (d, how) {                         // eslint-disable-line no-global-assign
   if (!(how && how.keep)) { epoch++; if (job) { job = null; say("The scan was not added: another document was opened.", true); } tell(""); topBtn.disabled = endBtn.disabled = false; if (sheet.classList.contains("open")) sheetClose("addSheet"); }
   const out = pageShow.apply(this, arguments);
-  const off = !doc || !!doc.book; topBtn.classList.toggle("hidden", off); endBtn.classList.toggle("hidden", off);
+  const off = !doc; topBtn.classList.toggle("hidden", off); endBtn.classList.toggle("hidden", off);
+  if (nextUp && !job && !(how && how.keep)) tellNext();                       // still waiting for the reading to end
   if (doc && doc.added) {                          // "See photo" only where there is one
     const pages = srcPages(), shot = new Set(doc.paras.filter((p) => pages.some((s) => p.page >= s.from && p.page <= s.to)).map((p) => p.article));
     document.querySelectorAll("#doc .arthead").forEach((h) => { const t = h.querySelector(".trbtn"), ph = h.querySelector(".seeph"); if (t && ph && !shot.has(+t.dataset.art)) ph.remove(); });
@@ -284,8 +330,8 @@ $("proofread").onclick = $("proofreadNow").onclick = () => runProofread();
 const moreOpen = openMore;
 openMore = function () {                           // eslint-disable-line no-global-assign
   moreOpen.apply(this, arguments);
-  if (!doc || doc.book) return;
-  const b = el("button"); b.type = "button"; b.append("Add a photo or scan"); b.appendChild(el("small", "", "to this page")); b.onclick = () => { sheetClose("moreSheet"); begin(); };
+  if (!doc) return;
+  const b = el("button"); b.type = "button"; b.append("Add a photo, scan or file"); b.appendChild(el("small", "", doc.book ? "opens on its own" : "to this page, or on its own")); b.onclick = () => { sheetClose("moreSheet"); begin(); };
   $("moreList").insertBefore(b, $("moreList").children[1] || null);
 };
 $("moreBtn").onclick = openMore;

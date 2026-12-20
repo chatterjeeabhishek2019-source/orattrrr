@@ -883,6 +883,11 @@
 .chapsheet .menu button.cta { display: flex; justify-content: center; width: 100%; min-height: 58px; margin-top: 18px; padding: 0 16px; border: 0; background: var(--ink); color: var(--solid-ink); font: var(--capw) var(--cap)/1 var(--ui); letter-spacing: var(--track); text-transform: uppercase; }
 .chapsheet .menu button.chapall { width: 100%; margin-top: 10px; }
 .chapsheet .menu button.chapall.hidden { display: none; }
+/* 20 Dec 2026: the parts of a book that are not chapters, apart at the foot of the list */
+.chapsheet .chapgroup { display: flex; flex-direction: column; gap: 4px; padding: 22px 2px 10px; border-bottom: var(--hair) solid var(--line); }
+.chapsheet .chapgroup b { font: var(--capw) var(--cap)/1.2 var(--ui); letter-spacing: var(--track); text-transform: uppercase; color: var(--ink); }
+.chapsheet .chapgroup small { color: var(--faint); font: 400 14px/1.4 var(--ui); }
+.chapsheet .chaprow.chapextra .chapt b { color: var(--faint); font-size: 16px; }
 #chapAdd { margin: 14px 0 4px; }
 
 /* 13 Dec 2026 (d): a box listed under its story */
@@ -2229,7 +2234,7 @@ document.querySelectorAll("input[name=privacy]").forEach((radio) => {
     $("extras").classList.toggle("hidden", privacy === "private");
     $("refine").classList.toggle("hidden", !canTidy());     // every mode: outside Cloud it asks first
     $("proofread").classList.toggle("hidden", !(privacy === "cloud" && doc.photo && !doc.proofread));
-    $("autoProofWrap").classList.toggle("hidden", !(privacy === "cloud" && doc.photo));
+    $("autoProofWrap").classList.toggle("hidden", !(privacy === "cloud" && (doc.photo || doc.pdf)));
     $("figWrap").classList.toggle("hidden", !(privacy === "cloud" && doc.photo));
     $("maskWrap").classList.toggle("hidden", privacy !== "masked");
     if (privacy !== "masked") { $("maskToggle").checked = false; paint(); }
@@ -3873,5 +3878,6 @@ refreshState(true);
 <script src="webadd.js"></script>
 <script src="webmark.js"></script>
 <script src="webtone.js"></script>
+<script src="webproof.js"></script>
 </body>
 </html>

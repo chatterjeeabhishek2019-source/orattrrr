@@ -134,7 +134,7 @@ function askOne(r, key, stopped) {
       if (over) return;
       if (status === 200) {
         h.streak = 0; h.until = 0;
-        if (!r.quick || usable(text, r.list)) return finish(200, text, model);
+        if ((!r.quick && !r.json) || usable(text, r.list)) return finish(200, text, model);
         gave.set(model, (gave.get(model) || 0) + 1);          // cut off or garbled: another model
       } else {
         last = { status, text, model };
@@ -216,8 +216,34 @@ async function runJobs() {
   } finally { draining = false; }
 }
 
+// 20 Dec 2026: the page asks Gemini to check a PDF's pages against their text (webproof.js), through the same
+// model-switching asker: a model that is slow (no answer in `hedge` seconds) or busy hands the request to the next.
+const dropped = new Set();
+function standInCheck(body) {                      // test mode: a made-up answer, nothing sent
+  const text = JSON.parse(body).contents[0].parts.map((p) => p.text || "").join("\n"), fixes = [];
+  for (const m of text.matchAll(/^\[P(\d+)\] (.*)$/gm)) {
+    if (m[2].includes("Right Wand Cho an Be")) fixes.push({ p: +m[1], was: "Right Wand Cho an Be", now: "Right and Who Can Be" });
+    if (m[2].includes("ECIDE TO ECIDE")) fixes.push({ p: +m[1], was: "ECIDE TO ECIDE", now: "Decide to Decide" });
+  }
+  return JSON.stringify({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: JSON.stringify({ fixes }) }] } }] });
+}
+async function geminiAsk(msg) {
+  await ready;
+  const r = Object.assign({ hedge: 25, limit: 170, json: true }, msg.req);
+  r.models = JSON.parse(core.page_check_models());
+  let got;
+  if (core.TEST_VOICE) { await new Promise((res) => setTimeout(res, 2500)); got = { status: 200, text: standInCheck(r.body), model: "test", spent: [] }; }
+  else if (!core.gemini_key()) got = { status: 0, text: "", model: "", spent: [] };
+  else got = await askOne(r, core.gemini_key(), () => dropped.has(msg.id));
+  try { core.note_spent(JSON.stringify(got.spent || [])); } catch (e) {}
+  dropped.delete(msg.id);
+  self.postMessage({ type: "gemini-reply", id: msg.id, status: got.status, text: got.text, model: got.model });
+}
+
 self.onmessage = async (e) => {
   const msg = e.data;
+  if (msg.type === "gemini-ask") { geminiAsk(msg).catch((err) => self.postMessage({ type: "gemini-reply", id: msg.id, status: 0, text: String(err), model: "" })); return; }
+  if (msg.type === "gemini-stop") { dropped.add(msg.id); return; }
   if (msg.type === "init") {
     try { await boot(msg); started.resolve(); self.postMessage({ type: "ready" }); }
     catch (err) { started.reject(err); self.postMessage({ type: "failed", error: String((err && err.message) || err) }); }
