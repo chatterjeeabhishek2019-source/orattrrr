@@ -1,4 +1,4 @@
-/* Orattrrr web, 17 Dec 2026: marking the articles on a photographed page before they are read (the user's proposal).
+/* Orator web, 17 Dec 2026: marking the articles on a photographed page before they are read (the user's proposal).
    Loaded last.
 
    One photo, opened from the front page or added to an open one, is shown first, with outlines suggested from Google's

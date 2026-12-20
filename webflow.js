@@ -1,11 +1,11 @@
-/* Orattrrr web, 13 Dec 2026: listening with the phone locked or another app in front, and translating only what the
+/* Orator web, 13 Dec 2026: listening with the phone locked or another app in front, and translating only what the
    listener chooses, article by article. Loaded last, so it can use (and replace) the page's own names. */
 (() => {
 "use strict";
 
 // ------------------------------------------------------------------ the phone must not put the page to sleep
 // A phone stops a web page (and its reading engine) soon after it is locked or left, unless the page is playing sound.
-// Orattrrr often waits with nothing playing: for a translation, or for the next part of the reading to be made. While it
+// Orator often waits with nothing playing: for a translation, or for the next part of the reading to be made. While it
 // waits, the player now plays a sound too low to hear (a 40 Hz hum at about -56 dB: below what a phone's speaker can
 // make, and far below hearing at that pitch), so the phone keeps the page running. The pauses between paragraphs carry
 // the same hum, so a browser never sees the page fall silent.

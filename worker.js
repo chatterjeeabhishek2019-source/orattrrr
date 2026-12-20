@@ -1,4 +1,4 @@
-/* Orattrrr web: the background worker that holds the reading engine (the Mac app's Python, in Pyodide).
+/* Orator web: the background worker that holds the reading engine (the Mac app's Python, in Pyodide).
    Being a worker, it may wait for Google's reply, so the Mac code runs unchanged and the page never freezes. */
 "use strict";
 importScripts("vendor/pyodide/pyodide.js");

@@ -1,4 +1,4 @@
-/* Orattrrr web, 9 Dec 2026: a calmer Now playing tray, and a music sheet with a volume slider.
+/* Orator web, 9 Dec 2026: a calmer Now playing tray, and a music sheet with a volume slider.
    Loaded after webbooks.js, so it can rearrange what that file added. The page's own controls (the Music switch and
    the music volume slider in the computer's player bar) stay the single source of truth: this sheet works them. */
 (() => {

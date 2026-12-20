@@ -1,4 +1,4 @@
-/* Orattrrr web, 14 Dec 2026: keeping the app working with an Android phone locked or another app in front.
+/* Orator web, 14 Dec 2026: keeping the app working with an Android phone locked or another app in front.
    Loaded last. The user (Android, the installed app) found the reading went silent a little while after locking the
    phone, and that opening, translating and proofreading did not move on until they came back.
 
@@ -202,10 +202,10 @@ sc.innerHTML =
   '<button class="ghostcta" type="button" data-close-sheet>Done</button></div>';
 sc.addEventListener("click", (e) => { if (e.target === sc || e.target.hasAttribute("data-close-sheet")) sheetClose("bgSheet"); });
 document.body.appendChild(sc);
-const report = () => "Orattrrr background report\n" + lines.join("\n");
+const report = () => "Orator background report\n" + lines.join("\n");
 function openReport() { $("bgText").value = report(); sheetOpen("bgSheet"); }
 $("bgShare").onclick = () => {
-  if (navigator.share) navigator.share({ title: "Orattrrr background report", text: report() }).catch(() => {});
+  if (navigator.share) navigator.share({ title: "Orator background report", text: report() }).catch(() => {});
   else $("bgCopy").click();
 };
 $("bgCopy").onclick = () => { navigator.clipboard.writeText(report()).then(() => { $("bgCopy").textContent = "Copied"; }, () => { $("bgText").select(); }); };

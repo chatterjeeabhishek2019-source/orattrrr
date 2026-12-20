@@ -1,4 +1,4 @@
-/* Orattrrr web, 16 Dec 2026: choosing articles with a thumb, and translating them one at a time. Loaded after webease.js.
+/* Orator web, 16 Dec 2026: choosing articles with a thumb, and translating them one at a time. Loaded after webease.js.
 
    1. Choosing. The list "On this page" was a sideways strip of cards on a phone, with an 18-pixel tick box in each, and
       the button that reads the ticked ones was further down. Now it is a list: touching a title picks it, and the circle

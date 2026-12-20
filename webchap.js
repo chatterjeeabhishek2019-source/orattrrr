@@ -1,4 +1,4 @@
-/* Orattrrr web, 13 Dec 2026 (c): choosing which chapters of a book to open.
+/* Orator web, 13 Dec 2026 (c): choosing which chapters of a book to open.
    A book (PDF, EPUB or Word, two or more chapters) no longer opens whole. Its chapters are listed first; only the ones
    ticked are opened, shown, read and kept (in Recent and on the bookshelf). The whole book waits on this phone, unopened,
    so "Add chapters" brings more in without uploading it again. A scanned book with its own contents is asked about
@@ -93,7 +93,7 @@ function markScanned(d) {
 // ------------------------------------------------------------------ the list to choose from
 const sheet = B.sheetBox("chapSheet", "Choose chapters");
 sheet.classList.add("chapsheet");
-let waiting = null;
+let waiting = null, then = null;                 // then: { listen, lang } chosen with the last pick
 function settle(v) { const w = waiting; waiting = null; if (w) w(v); }
 sheet.addEventListener("click", (e) => { if (e.target === sheet || e.target.hasAttribute("data-close-sheet")) settle(null); });
 // items: [{ title, note }]; opts: { intro, ticked: Set of indices, adding }. Resolves with the indices ticked, or null.
@@ -119,16 +119,22 @@ function pick(items, opts) {
     c.onchange = paint;
   });
   menu.appendChild(list);
-  const go = el("button", "cta"); go.type = "button";
-  const whole = el("button", "btn chapall"); whole.type = "button";
-  menu.append(go, whole);
+  // 21 Dec 2026: what to do with the ticked chapters, always in sight at the foot of the sheet (the old "Open" button
+  // sat below the whole list, out of sight): listen, in the language chosen here (translated as it is read), or only open.
+  const bar = el("div", "chapbar"), go = el("button", "cta"); go.type = "button";
+  const row = el("div", "chapbarrow"), langBox = el("label", "chaplang"), lang = document.createElement("select");
+  langBox.append(el("span", "", "Show and read in"), lang);
+  [...$("narrate").options].forEach((o) => { const x = new Option(o.textContent.replace(" (as written)", ""), o.value); x.disabled = o.disabled; lang.appendChild(x); });
+  lang.value = opts.adding && doc ? narrate() : "";
+  if (lang.selectedIndex < 0) lang.value = "";
+  const only = el("button", "chaponly", "Only open"); only.type = "button";
+  row.append(langBox, only); bar.append(go, row); menu.appendChild(bar);
+  lang.onchange = paint;
   function paint() {
-    const n = boxes.filter((b) => b.checked).length;
-    go.disabled = !n;
-    go.textContent = !n ? "Tick the chapters you want" : (opts.adding ? "Open these " : "Open ") + n + (n === 1 ? " chapter" : " chapters");
-    const mains = items.filter((it) => !it.extra).length;
-    whole.textContent = "Open all " + mains + (mains < items.length ? " chapters" : "");
-    whole.classList.toggle("hidden", items.every((it, k) => boxes[k].checked === !it.extra));
+    const n = boxes.filter((b) => b.checked).length, word = n === 1 ? " chapter" : " chapters";
+    go.disabled = only.disabled = !n;
+    const tongue = lang.value ? " in " + lang.options[lang.selectedIndex].textContent : "";
+    go.textContent = !n ? "Tick the chapters you want" : "Listen to " + (n === items.length && n > 1 ? "all " : "") + n + word + tongue;
   }
   all.textContent = items.some((it) => it.extra) ? "Tick all chapters" : "Tick all";
   all.onclick = () => { boxes.forEach((b, k) => { b.checked = !items[k].extra || b.checked; }); paint(); };
@@ -136,13 +142,15 @@ function pick(items, opts) {
   paint();
   return new Promise((resolve) => {
     waiting = resolve;
-    go.onclick = () => { const got = boxes.map((b, k) => (b.checked ? k : -1)).filter((k) => k >= 0); sheetClose("chapSheet"); settle(got); };
-    whole.onclick = () => { sheetClose("chapSheet"); settle(items.map((it, k) => (it.extra ? -1 : k)).filter((k) => k >= 0)); };
+    const done = (listen) => { const got = boxes.map((b, k) => (b.checked ? k : -1)).filter((k) => k >= 0); then = { listen, lang: lang.value }; sheetClose("chapSheet"); settle(got); };
+    go.onclick = () => done(true);
+    only.onclick = () => done(false);
     sheetOpen("chapSheet");
     sheet.querySelector(".bsheet").scrollTop = 0;
   });
 }
 window.webPickChapters = (items, opts) => pick(items, opts || {});
+window.__chapThen = () => { const t = then; then = null; return t; };
 // The chapters first, numbered as the book counts them; then the parts that are not chapters. Returned with "at": the
 // article each row stands for, so a choice is told in the book's own numbers whatever the order shown.
 function itemsOf(full) {
@@ -157,14 +165,36 @@ function itemsOf(full) {
   return rows.filter((r) => !r.extra).concat(rows.filter((r) => r.extra));
 }
 const asArticles = (rows, got) => (got ? got.map((i) => rows[i].at) : got);
+// Listen was pressed: the chapters just opened are read at once, in the language chosen, with no "Begin listening" sheet.
+let holdDisc = 0;
+const pageDisc = openDisc;
+openDisc = function () { if (Date.now() < holdDisc) return undefined; return pageDisc.apply(this, arguments); };   // eslint-disable-line no-global-assign
+function listen(how, art) {
+  if (!how || !how.listen) return;
+  holdDisc = Date.now() + 4000;
+  setTimeout(() => {
+    if (!doc) return;
+    if (!privacy) webCloud();
+    if (how.lang !== narrate()) { $("narrate").value = how.lang; if ($("narrate").onchange) $("narrate").onchange(); }
+    sheetClose("disc");
+    if (!trReady()) { say(whyNotReady()); holdDisc = 0; pageDisc(); return; }
+    npOpen();
+    if (art > 0) readArticle(art); else $("readAll").click();
+  }, 400);
+}
 const asRows = (rows, arts) => new Set(rows.map((r, i) => (arts.has(r.at) ? i : -1)).filter((i) => i >= 0));
 
 // ------------------------------------------------------------------ a book arrives: choose first
 const pageShow = show;
 show = function (d, how) {                         // eslint-disable-line no-global-assign
   how = how || {};
-  if (d && d.scanBook && !d.fullKey) markScanned(d);
-  if (how.keep || how.restore || !isWholeBook(d)) { const out = pageShow.call(this, d, how); paintAdd(); return out; }
+  const scanned = !!(d && d.scanBook && !d.fullKey);
+  if (scanned) markScanned(d);
+  if (how.keep || how.restore || !isWholeBook(d)) {
+    const out = pageShow.call(this, d, how); paintAdd();
+    if (scanned && !how.keep && !how.restore && then) { const after = then; then = null; listen(after, 0); }   // chosen before Google read it
+    return out;
+  }
   chooseFirst(d, how);
   return undefined;
 };
@@ -178,7 +208,9 @@ async function chooseFirst(full, how) {
   }));
   if (!got) { resetZone(); say("Nothing was opened. Choose the book again to pick its chapters."); return; }
   pendingKind = kind;
+  const after = then; then = null;
   show(subset(full, got, fullKey), how);
+  listen(after, 0);
 }
 
 // ------------------------------------------------------------------ opening more (or fewer) chapters later
@@ -202,8 +234,11 @@ async function addChapters(extra, then) {
     intro: "Tick the chapters to have open. Those already open are ticked; untick one to close it (it stays on this phone).", ticked: asRows(rows, new Set(doc.chosen)), adding: true }));
   if (!got || !got.length) return;
   rec.used = Date.now(); putFull(rec).catch(() => {});
+  const after = extra ? null : window.__chapThen(), before = new Set(doc.chosen);   // (`then` here is the callback)
   stop();
   show(subset(full, got, doc.fullKey), { keep: true });
+  const sorted = [...new Set(got)].sort((a, b) => a - b), fresh = sorted.findIndex((a) => !before.has(a));
+  listen(after, Math.max(0, fresh));
   if (B.onShelf()) B.shelfAdd();                   // the bookshelf keeps the chapters now open
   const n = got.filter((a) => full.articles[a].title !== OPENING && !isExtra(full.articles[a])).length;
   say(n + " of the book's " + chapterCount(full) + " chapters " + (n === 1 ? "is" : "are") + " open now.");
@@ -220,7 +255,7 @@ async function addScanned(extra, then) {
     intro: "Tick the parts to have open. Google reads only pages it has not read before (each new page is one of your free 1,000 a month). Then choose the same PDF again: the scan itself is not kept on this phone.",
     ticked: new Set(b.chosen), adding: true });
   if (!got || !got.length) return;
-  againWant = { chosen: got.sort((x, y) => x - y), name: b.name, size: b.size, then };
+  againWant = { chosen: got.sort((x, y) => x - y), name: b.name, size: b.size, then, after: extra ? null : window.__chapThen(), before: new Set(b.chosen) };
   say("Now choose “" + b.name + "” again.");
   again.click();
 }
@@ -238,6 +273,7 @@ again.onchange = async () => {
     show(d, { keep: true });
     if (B.onShelf()) B.shelfAdd();
     resetZone();
+    listen(want.after, Math.max(0, want.chosen.findIndex((k) => !want.before.has(k))));
     if (want.then) want.then();
   } catch (e) { heroFail(e.message); say(e.message, true); }
 };

@@ -1,4 +1,4 @@
-/* Orattrrr web: what a phone needs that the Mac does not. Loaded after the Mac page's own script, so it can use its names. */
+/* Orator web: what a phone needs that the Mac does not. Loaded after the Mac page's own script, so it can use its names. */
 (() => {
 "use strict";
 const WEB = window.ORATTRRR_WEB;
@@ -36,7 +36,7 @@ function paintFoot() { $("webKey").textContent = WEB.hasKey() ? "Your Google key
 async function paintGem() {
   try {
     const s = await (await fetch("/api/state")).json();
-    $("gemState").textContent = s.hasGemini ? "A Gemini key is saved in this browser. Gemini narrates, sorts photos and translates." : "No Gemini key: the standard voice reads, and photographed pages are sorted by Orattrrr's own rules.";
+    $("gemState").textContent = s.hasGemini ? "A Gemini key is saved in this browser. Gemini narrates, sorts photos and translates." : "No Gemini key: the standard voice reads, and photographed pages are sorted by Orator's own rules.";
     $("forgetGem").disabled = !s.hasGemini;
   } catch (e) {}
 }
@@ -89,9 +89,9 @@ async function holdScreen(on) {
 function mediaInfo() {
   if (!("mediaSession" in navigator) || !doc) return;
   const unit = qpos >= 0 ? flat[queue[qpos]] : null, art = unit && unit.article != null && doc.articles ? doc.articles[unit.article] : null;
-  const title = clean(art ? art.title : doc.title) || "Orattrrr";
+  const title = clean(art ? art.title : doc.title) || "Orator";
   if (navigator.mediaSession.metadata && navigator.mediaSession.metadata.title === title) return;
-  navigator.mediaSession.metadata = new MediaMetadata({ title, artist: "Orattrrr", artwork: [{ src: "icons/icon-512.png", sizes: "512x512", type: "image/png" }] });
+  navigator.mediaSession.metadata = new MediaMetadata({ title, artist: "Orator", artwork: [{ src: "icons/icon-512.png", sizes: "512x512", type: "image/png" }] });
 }
 if ("mediaSession" in navigator) {
   const on = (a, fn) => { try { navigator.mediaSession.setActionHandler(a, fn); } catch (e) {} };
@@ -134,7 +134,7 @@ if ("serviceWorker" in navigator && !new URLSearchParams(location.search).has("n
     if (!doc && !body.classList.contains("speaking")) { location.reload(); return; }
     const bar = document.createElement("div");
     bar.className = "updatebar"; bar.setAttribute("role", "status");
-    bar.append("A new version of Orattrrr is ready. ");
+    bar.append("A new version of Orator is ready. ");
     const go = document.createElement("button"); go.type = "button"; go.textContent = "Reload";
     go.onclick = () => location.reload();
     bar.appendChild(go); body.appendChild(bar);

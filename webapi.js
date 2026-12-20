@@ -1,4 +1,4 @@
-/* Orattrrr web: stands in for the Mac server. fetch("/api/...") is answered by the worker; nothing else changes. */
+/* Orator web: stands in for the Mac server. fetch("/api/...") is answered by the worker; nothing else changes. */
 (() => {
 "use strict";
 const STORE = "orattrrr.web.state";

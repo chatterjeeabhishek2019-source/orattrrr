@@ -1,4 +1,4 @@
-/* Orattrrr web, 20 Dec 2026: a PDF's text checked against pictures of its own pages.
+/* Orator web, 20 Dec 2026: a PDF's text checked against pictures of its own pages.
    The text taken out of a PDF can differ from what is printed (small capitals read as broken letters, words run
    together, an old font's letters mixed up). When a Gemini key is saved and "Proofread photos and PDFs automatically"
    is on, each page of what is open (a book's chosen chapters only) is drawn here and sent, a few pages at a time, with

@@ -1,4 +1,4 @@
-/* Orattrrr web, 16 Dec 2026: adding a photograph or a scan to what is already open, as links could be added to a list of
+/* Orator web, 16 Dec 2026: adding a photograph or a scan to what is already open, as links could be added to a list of
    web pages. Loaded after webpick.js.
 
    The photo is read in the background (the reading goes on); then the listener is asked, each time, whether it is a new

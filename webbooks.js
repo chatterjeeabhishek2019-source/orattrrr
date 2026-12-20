@@ -1,4 +1,4 @@
-/* Orattrrr web, 9 Dec 2026: ticking a whole chapter, bookmarks (resume, marks, the bookshelf), saving the audio, and the
+/* Orator web, 9 Dec 2026: ticking a whole chapter, bookmarks (resume, marks, the bookshelf), saving the audio, and the
    rest of what keeps a locked phone reading. Loaded after webui.js, so it can use the page's own names. */
 (() => {
 "use strict";
@@ -344,7 +344,7 @@ function openSave() {
   if (parts.length > 1 && parts.every((p) => p != null)) {
     add("One file per " + word, parts.length + " files", () => makeFiles(parts.map((p) => ch.idx.filter((i) => flat[i].article === p))));
   }
-  menu.appendChild(el("p", "soft savenote", "The voice is made from your Google key as it would be for listening (parts already heard are not made again). Keep Orattrrr open while the file is made."));
+  menu.appendChild(el("p", "soft savenote", "The voice is made from your Google key as it would be for listening (parts already heard are not made again). Keep Orator open while the file is made."));
   sheetOpen("saveSheet");
 }
 function paintSaving() {
@@ -495,7 +495,7 @@ function mp4(chunks, asc, rate, bitrate) {
       full("stsc", 0, 0, u32(1), u32(1), u32(n), u32(1)), stsz, full("stco", 0, 0, u32(1), u32(mdatAt + 8)));
     const minf = box("minf", full("smhd", 0, 0, u32(0)), box("dinf", full("dref", 0, 0, u32(1), full("url ", 0, 1))), stbl);
     const mdia = box("mdia", full("mdhd", 0, 0, u32(0), u32(0), u32(rate), u32(dur), u16(0x55c4), u16(0)),
-      full("hdlr", 0, 0, u32(0), str("soun"), u32(0), u32(0), u32(0), str("Orattrrr"), [0]), minf);
+      full("hdlr", 0, 0, u32(0), str("soun"), u32(0), u32(0), u32(0), str("Orator"), [0]), minf);
     const tkhd = full("tkhd", 0, 3, u32(0), u32(0), u32(1), u32(0), u32(Math.round(dur * 1000 / rate)), u32(0), u32(0), u16(0), u16(0), u16(0x0100), u16(0), mtx, u32(0), u32(0));
     const mvhd = full("mvhd", 0, 0, u32(0), u32(0), u32(1000), u32(Math.round(dur * 1000 / rate)), u32(0x00010000), u16(0x0100), u16(0), u32(0), u32(0), mtx, u32(0), u32(0), u32(0), u32(0), u32(0), u32(0), u32(2));
     return box("moov", mvhd, box("trak", tkhd, mdia));
@@ -562,7 +562,7 @@ async function makeFiles(groups) {
         const blob = await sink.finish();
         const arts = [...new Set(g.map((i) => flat[i].article))];
         const part = groups.length > 1 && arts.length === 1 && arts[0] != null ? " - " + String(arts[0] + 1).padStart(2, "0") + " " + partName(arts[0]) : "";
-        const name = ((doc.title || "Orattrrr").trim().slice(0, 60) + part.slice(0, 64)).replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim() + (narrate() ? " (" + langName() + ")" : "") + "." + sink.ext;
+        const name = ((doc.title || "Orator").trim().slice(0, 60) + part.slice(0, 64)).replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim() + (narrate() ? " (" + langName() + ")" : "") + "." + sink.ext;
         const file = new File([blob], name, { type: sink.type });
         mine.files.push({ name, file, url: URL.createObjectURL(file) });
       } catch (e) { sink.close(); throw e; }

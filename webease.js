@@ -1,4 +1,4 @@
-/* Orattrrr web, 14 Dec 2026: two things the user asked for. Loaded last.
+/* Orator web, 14 Dec 2026: two things the user asked for. Loaded last.
 
    1. Corrections one after another. When parts of a photographed page could not be read, the listener types what the
       print says, spot by spot. Before, after each one they had to scroll back to the top and press "Enter the

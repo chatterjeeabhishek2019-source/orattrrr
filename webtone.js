@@ -1,4 +1,4 @@
-/* Orattrrr web, 17 Dec 2026: a brighter voice. Loaded last.
+/* Orator web, 17 Dec 2026: a brighter voice. Loaded last.
    The user heard the voice as heavy on bass and short of treble, "like a phone call". The app itself changed nothing:
    Google's standard voice (translations, and paragraphs with figures) comes with 3 to 8 dB less treble than the Gemini
    voice. So each clip is measured, and given only the treble it lacks, with a little bass taken away; its loudness stays

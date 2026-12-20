@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Orattrrr web: the Mac app's own server, running inside the browser (Pyodide, in a background worker).
+"""Orator web: the Mac app's own server, running inside the browser (Pyodide, in a background worker).
 
 The page calls fetch("/api/...") exactly as on the Mac. webapi.js passes each call to handle() here, which hands it to
 the Mac's server.Handler. So the reading rules, pauses, long-sentence cutting, silent-clip checks, the clip cache and
@@ -142,7 +142,7 @@ server.with_sensitivity = with_sensitivity
 
 
 def reword(note):
-    note = note.replace("Oratrr Lab", "Orattrrr")
+    note = note.replace("Oratrr Lab", "Orator")
     note = note.replace("Read with on-Mac text recognition (English only)", "Read by Google's photo reader (English)")
     note = re.sub(r"(rupee signs?) that the first reading took for a digit", r"\1 that Google read as a star", note)
     return note.replace("read with on-Mac text recognition (English only)", "read by Google's photo reader (English)")
@@ -875,7 +875,7 @@ def split(lines, colour_map=None, rules=None, min_articles=2):
         try:
             found = arrange.arranged_split(lines, colour_map, base64.b64encode(jpeg).decode("ascii"), _ask_gemini, layout)
         except arrange.ArrangeError as e:
-            _arranged.append("Gemini could not sort this page (%s), so Orattrrr's own rules did." % str(e).rstrip("."))
+            _arranged.append("Gemini could not sort this page (%s), so Orator's own rules did." % str(e).rstrip("."))
         else:
             c = found.pop("checked")
             note = "Gemini sorted this page into articles; every word is as Google read it."
@@ -902,7 +902,7 @@ def keep_photo(path, doc):
     what = _turned[-1] if _turned else ""
     del _turned[:]
     if what:
-        doc["notes"].insert(0, "This photo was %s, so Orattrrr turned it upright." % what)
+        doc["notes"].insert(0, "This photo was %s, so Orator turned it upright." % what)
     doc = _mac_keep_photo(path, doc)
     if doc.get("photo"):
         os.makedirs(LINES, exist_ok=True)
@@ -1945,7 +1945,7 @@ def marked_answer(job, n, status, text, model, spent="[]"):
 def _marked_document(m, n, found, model, why):
     notes, reasons = [], []
     if n == 0 and m["page"]["what"]:
-        notes.append("This photo was %s, so Orattrrr turned it upright." % m["page"]["what"])
+        notes.append("This photo was %s, so Orator turned it upright." % m["page"]["what"])
     if found is None:
         a = marks.by_rules(m["lines"][n], layout, m["page"]["map"])
         arts = [a]

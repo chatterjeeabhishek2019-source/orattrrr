@@ -1,8 +1,8 @@
 {
  "id": "./",
- "name": "Orattrrr",
- "short_name": "Orattrrr",
- "description": "The written word, well spoken.",
+ "name": "Orator",
+ "short_name": "Orator",
+ "description": "Read to you, the way you\u2019d read it.",
  "start_url": "./",
  "scope": "./",
  "display": "standalone",

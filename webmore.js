@@ -1,4 +1,4 @@
-/* Orattrrr web, 13 Dec 2026 (b): a sleep timer, Share to Orattrrr, and listening with no signal.
+/* Orator web, 13 Dec 2026 (b): a sleep timer, Share to Orator, and listening with no signal.
    Loaded last of all, after webflow.js, so it can use (and wrap) what the others made. */
 (() => {
 "use strict";
@@ -54,8 +54,8 @@ player.addEventListener("ended", (e) => {
   pausePlayback("Sleep timer: stopped. Press play to go on.");
 }, true);
 
-// ------------------------------------------------------------------ Share to Orattrrr
-// Installed on Android, Orattrrr is in the Share menu (manifest share_target): a shared link or text opens here as
+// ------------------------------------------------------------------ Share to Orator
+// Installed on Android, Orator is in the Share menu (manifest share_target): a shared link or text opens here as
 // ?url=…&text=…&title=…, and is read as if it had been pasted.
 (() => {
   const q = new URLSearchParams(location.search);
@@ -163,7 +163,7 @@ async function makeReady(todo) {
     if (!B.onShelf()) await B.shelfAdd();
     const keys = (pack && pack.keys) || [];
     let next = 0, errors = 0;
-    const tick = () => { mine.message = "Getting it ready: " + mine.done + " of " + mine.total + " parts (" + MB(mine.bytes) + "). Keep Orattrrr open."; paintOff(); if (offSheet.classList.contains("open")) openOff(); };
+    const tick = () => { mine.message = "Getting it ready: " + mine.done + " of " + mine.total + " parts (" + MB(mine.bytes) + "). Keep Orator open."; paintOff(); if (offSheet.classList.contains("open")) openOff(); };
     tick();
     const lane = async () => {
       while (next < todo.length && !mine.cancel && B.key() === docKey) {
