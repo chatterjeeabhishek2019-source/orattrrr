@@ -313,8 +313,13 @@ def arranged_split(lines, colour_map, jpeg_b64, ask, layout):
 # spent (429) the next is tried. Each answer is kept, so the same photo always reads the same way. Flash-Lite is not a
 # reader. Pro has no free allowance (limit 0 on the user's key, 8 Dec 2026). 3.5 Flash read the dense Mint TASTE page
 # (three articles, recipe box) word-perfect in 83 s with high thinking and the full-size photo.
-READERS = ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash")
+# 20 Dec 2026 (c): the three strongest readers first, then three more, so a busy evening no longer hands the page to
+# Google's reading after three refusals. In the browser the worker asks them (worker.js readPage), moving on whenever
+# one is busy or slow, and coming back to one whose busy spell has passed.
+READERS = ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-flash-latest")
 READ_TIMEOUT = 240000                              # a whole page with high thinking takes a minute or two
+READ_HEDGE = 100                                   # seconds without an answer before a second model is asked as well
+READ_LIMIT = 330                                   # seconds at most for one page, all models together
 
 READ_SYSTEM = """You are the eyes of a reading tool for a listener in India with poor eyesight. The photo shows one printed newspaper or magazine page (sometimes two facing pages). Transcribe every article on it so that it can be read aloud.
 

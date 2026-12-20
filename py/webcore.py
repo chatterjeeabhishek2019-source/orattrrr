@@ -754,7 +754,7 @@ def _post_gemini(data, timeout=60000, models=None):
             status = 0
         if status == 429:
             _spent[model] = server.time.time()
-        if status == 200 or status not in (0, 404, 429, 500, 503):
+        if status == 200 or status not in (0, 404, 429, 500, 502, 503, 504):     # 502/504: busy too (20 Dec 2026)
             break
     _post_gemini.model = model
     return status, text
@@ -795,21 +795,80 @@ def _ask_gemini(body):
 _mac_split = layout.split
 
 
+class ReadPending(BaseException):
+    """Not an error (20 Dec 2026, c). A photo needs Gemini's reading of the whole page, and the worker can ask for it
+    with its model-switching asker (worker.js readPage: busy or slow models passed over, several tried side by side,
+    a model asked again once its busy spell has passed). The request is handed back to the worker, which asks, keeps
+    the answer (keep_reading) and sends the same call again; that time the reading is found here. A BaseException, so
+    the Mac code's `except Exception` lets it through to handle()."""
+    def __init__(self, request):
+        BaseException.__init__(self)
+        self.request = request
+
+
+_defer_reads = [False, False]                      # [the worker can ask for readings, this call may hand one back]
+_read_failed = {}                                  # reading's key -> why the worker got no reading (not asked twice)
+_test_read_done = set()                            # test mode: readings the worker has pretended to ask for
+
+
+def allow_defer(on=True):
+    """worker.js turns this on: photo readings are then asked by the worker, not here."""
+    _defer_reads[0] = bool(on)
+
+
+def keep_reading(key, status, text, model, spent="[]"):
+    """What the worker's asker got for a reading handed back (ReadPending): kept, so the call sent again finds it."""
+    note_spent(spent)
+    if TEST_VOICE:
+        _test_read_done.add(key)
+        return
+    reply = None
+    if status == 200:
+        try:
+            reply = json.loads(text)
+        except ValueError:
+            reply = None
+    if reply is not None:
+        os.makedirs(REPLIES, exist_ok=True)
+        with open(os.path.join(REPLIES, "gemini-read-" + key + ".json"), "w", encoding="utf-8") as f:
+            json.dump({"reply": reply, "model": model}, f, ensure_ascii=False)
+        return
+    try:
+        msg = json.loads(text)["error"]["message"]
+    except Exception:
+        msg = ""
+    if status and status != 200:
+        _read_failed[key] = explain_gemini(status, msg)
+    else:
+        _read_failed[key] = "every Gemini model was busy or too slow" if gemini_key() else "there is no Gemini key"
+
+
 def _ask_gemini_read(body):
     """Gemini reads a whole page: the strongest reader first (arrange.READERS), answered once per photo (kept)."""
+    key = hashlib.sha1(json.dumps(body, sort_keys=True).encode("utf-8")).hexdigest()
     if TEST_VOICE:
+        if _defer_reads[0] and _defer_reads[1] and key not in _test_read_done:
+            LOG.append({"gemini_read_handed": True})
+            raise ReadPending(json.dumps({"key": key, "body": "", "models": ["test"]}))
+        _test_read_done.discard(key)
         reply = _test_file("gemini_read.json")
         if reply is None:
             raise arrange.ArrangeError("test mode has no stand-in reading")
         LOG.append({"gemini_read": True})
         return reply, "test"
-    kept = os.path.join(REPLIES, "gemini-read-" + hashlib.sha1(json.dumps(body, sort_keys=True).encode("utf-8")).hexdigest() + ".json")
+    kept = os.path.join(REPLIES, "gemini-read-" + key + ".json")
     try:
         with open(kept, encoding="utf-8") as f:
             got = json.load(f)
             return got["reply"], got["model"]
     except (OSError, ValueError, KeyError):
         pass
+    if key in _read_failed:                        # the worker asked every model and got no reading
+        raise arrange.ArrangeError(_read_failed.pop(key))
+    if _defer_reads[0] and _defer_reads[1]:
+        raise ReadPending(json.dumps({"key": key, "body": json.dumps(body, ensure_ascii=False), "limit": arrange.READ_LIMIT,
+                                      "hedge": arrange.READ_HEDGE,
+                                      "models": arrange.model_order(arrange.READERS, _spent, server.time.time())}, ensure_ascii=False))
     status, text = _post_gemini(json.dumps(body, ensure_ascii=False), arrange.READ_TIMEOUT, models=arrange.READERS)
     if status != 200:
         if not status:
@@ -859,7 +918,7 @@ def _gemini_reads(lines):
 
 
 _MODEL_NAMES = {"gemini-4-hydrogen": "4 Hydrogen", "gemini-3.7-flash": "3.7 Flash", "gemini-3.6-flash": "3.6 Flash", "gemini-3.8-flash": "3.8 Flash", "gemini-3.5-flash": "3.5 Flash",
-                "test": "test stand-in"}
+                "gemini-flash-latest": "Flash (latest)", "test": "test stand-in"}
 
 
 def split(lines, colour_map=None, rules=None, min_articles=2):
@@ -2135,6 +2194,16 @@ def handle(method, full_path, headers_json, body):
     path = full_path.split("?")[0]
     if path == "/api/stitch" and (gemini_key() or TEST_VOICE):
         data = _plan_with_rules(data)
+    _defer_reads[1] = _defer_reads[0] and headers.get("X-Read-Here") != "1"
+    try:
+        return _handle(method, full_path, path, headers, data)
+    except ReadPending as e:                       # the worker asks Gemini for this page's reading, then calls again
+        return 202, json.dumps({"Content-Type": "application/json", "X-Gemini-Read": "1"}), e.request.encode("utf-8")
+    finally:
+        _defer_reads[1] = False
+
+
+def _handle(method, full_path, path, headers, data):
     done = _web_routes(method, path, headers, data)
     if done is None:
         h = server.Handler.__new__(server.Handler)

@@ -27,6 +27,7 @@ async function boot(msg) {
   py.runPython("import sys\nsys.path.insert(0, '/app')");
   core = py.pyimport("webcore");
   if (msg.testVoice) core.TEST_VOICE = true;
+  core.allow_defer(true);                          // a photo's reading is asked from here (readPage), not by the engine
   core.restore(msg.state || "{}");
   core.set_progress((text) => self.postMessage(text));          // a job's progress, while the worker is busy with it
   lastState = core.snapshot();
@@ -47,9 +48,14 @@ function photoKit() {
   return kit;
 }
 
-function answer(msg) {
-  const result = core.handle(msg.method, msg.path, JSON.stringify(msg.headers || {}), new Uint8Array(msg.body || new ArrayBuffer(0)));
+function answer(msg, here) {
+  const result = core.handle(msg.method, msg.path, JSON.stringify(Object.assign({}, msg.headers || {}, here ? { "X-Read-Here": "1" } : {})), new Uint8Array(msg.body || new ArrayBuffer(0)));
   const status = result.get(0), headers = JSON.parse(result.get(1)), bytes = result.get(2);
+  if (status === 202 && headers["X-Gemini-Read"]) {      // the page needs Gemini's reading first: nothing is sent yet
+    const read = JSON.parse(new TextDecoder().decode(bytes.toJs()));
+    bytes.destroy(); result.destroy();
+    return { read };
+  }
   const body = bytes.toJs().slice().buffer;
   const marking = msg.path === "/api/marked" && status === 200 ? JSON.parse(new TextDecoder().decode(body)).job : null;
   bytes.destroy(); result.destroy();
@@ -196,6 +202,18 @@ async function readMarked(job) {
   core.stop_marked(job);                           // finished: its place in memory may be reused
   lastState = core.snapshot(); self.postMessage({ type: "marked-done", job, state: lastState }); sync(false);
 }
+// A photographed page read by Gemini (20 Dec 2026, c). It used to be asked from inside the engine, one model at a
+// time: three refusals on a busy evening and Google's reading was used instead. Now the engine hands the request
+// here (status 202), it goes through the same asker as translation and the PDF checks (a busy model rests a few
+// seconds and is asked again, a slow one gets company after `hedge` seconds), and the answer is kept for the call
+// that is sent again.
+async function readPage(r) {
+  let got;
+  if (core.TEST_VOICE) { await new Promise((res) => setTimeout(res, 2000)); got = { status: 200, text: "", model: "test", spent: [] }; }
+  else if (!core.gemini_key() || !r.models.length) got = { status: 0, text: "", model: "", spent: [] };
+  else got = await askOne(Object.assign({ json: true }, r), core.gemini_key());
+  core.keep_reading(r.key, got.status, got.text || "", got.model || "", JSON.stringify(got.spent || []));
+}
 let draining = false;
 async function runJobs() {
   if (draining) return;                           // already running: it picks up any job added meanwhile
@@ -251,7 +269,11 @@ self.onmessage = async (e) => {
   }
   try {
     await ready; if (needsKit(msg)) await photoKit();
-    const marking = answer(msg);
+    let marking = answer(msg);
+    for (let pass = 1; marking && marking.read; pass++) {     // one reading per pass; the 6th pass reads in the engine
+      await readPage(marking.read);
+      marking = answer(msg, pass >= 5);
+    }
     if (marking) readMarked(marking);              // not waited for: the engine goes on answering the page meanwhile
     // a translation or proofreading started by that call runs now; the page is told how it goes meanwhile
     if (core.has_deferred()) await runJobs();
