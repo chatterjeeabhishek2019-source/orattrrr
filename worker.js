@@ -168,7 +168,7 @@ async function askAll(list) {                      // every answer is handed to 
   const key = core.gemini_key(), stopped = () => core.job_stopped();
   let next = 0;
   const lane = async () => { while (next < list.length && !stopped()) core.supply(JSON.stringify([await askOne(list[next++], key, stopped)])); };
-  await Promise.all(Array.from({ length: list[0].quick ? 8 : 4 }, lane));
+  await Promise.all(Array.from({ length: list[0].quick ? 10 : 6 }, lane));
 }
 // Articles the listener marked on a photo (17 Dec 2026): one request each, side by side, every answer checked by the
 // engine and sent to the page as it comes, so the first can be heard while the others are still being read.
@@ -180,7 +180,7 @@ async function readMarked(job) {
     let got = { status: 0, text: "", model: "", spent: [] };
     for (;;) {
       if (req) {
-        const r = JSON.parse(req); r.models = r.models.filter((m) => !not.includes(m)); r.limit = 300; r.hedge = 30;
+        const r = JSON.parse(req); r.models = r.models.filter((m) => !not.includes(m)); r.limit = 300; r.hedge = 20;
         if (core.TEST_VOICE) await new Promise((res) => setTimeout(res, 2500 + 1500 * n));       // nothing is sent
         else got = r.models.length ? await askOne(r, key, stopped) : { status: 0, text: "", model: "", spent: [] };
       }

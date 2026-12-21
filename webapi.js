@@ -20,7 +20,7 @@ function start() {
   worker.onmessage = (e) => {
     const m = e.data;
     if (typeof m === "string") {                    // progress of a translation or proofreading the worker is busy with
-      try { const p = JSON.parse(m); if (p.message) BUSY[p.kind] = p; else delete BUSY[p.kind]; } catch (err) {}
+      try { const p = JSON.parse(m); if (p.message) { if (p.job) { const b = BUSY[p.kind]; p.ready = (b && b.job === p.job && b.ready || []).concat(p.ready || []); } else if (BUSY[p.kind]) { p.job = BUSY[p.kind].job; p.ready = BUSY[p.kind].ready; } BUSY[p.kind] = p; } else delete BUSY[p.kind]; } catch (err) {}
       try { WEB.onBusy && WEB.onBusy(); } catch (err) {}
       return;
     }
@@ -518,7 +518,7 @@ async function route(url, init) {
   } else if (typeof body === "string") body = new TextEncoder().encode(body).buffer;
   // While the worker is busy with a job, the page's questions about its progress are answered here.
   const busy = url.startsWith("/api/translate-status") ? BUSY.translate : url.startsWith("/api/proofread-status") ? BUSY.proofread : null;
-  if (busy) return json({ state: "running", message: busy.message, done: busy.done || 0, total: busy.total || 0 });
+  if (busy) return json({ state: "running", message: busy.message, done: busy.done || 0, total: busy.total || 0, ready: busy.job && url.endsWith("=" + busy.job) ? busy.ready : [] });
   const reply = await ask(method, url, headers, body);
   if (pdfFile && reply.ok) {                        // 20 Dec 2026: the PDF is remembered, so its pages can be checked (webproof.js)
     const j = await reply.json();

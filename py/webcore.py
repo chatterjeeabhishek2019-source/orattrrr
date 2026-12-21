@@ -93,9 +93,11 @@ repair._is_word = lambda t: (t[:1].isupper() and t.lower() in _WHOLE) or _plain_
 
 HERE = server.HERE
 GEMINI_FILE = os.path.join(HERE, "gemini_key.txt")
+GEMINI_FILE2 = server.GEMINI_FILE2         # 22 Dec 2026: the paid key, used for the voice only
+SPENT_FILE = os.path.join(HERE, "gemini_day.json")
 STATE_FILES = {"key": server.KEY_FILE, "settings": server.SETTINGS_FILE, "usage": server.USAGE_FILE,
                "pronunciations": director.PRON_FILE, "photoUse": os.path.join(HERE, "photo_use.json"),
-               "gemini": GEMINI_FILE}
+               "gemini": GEMINI_FILE, "gemini2": GEMINI_FILE2, "geminiDay": SPENT_FILE}
 CACHE_LIMIT = 160 * 1024 * 1024          # saved voice clips kept in this browser; the oldest go first
 # 13 Dec 2026 (b): translations are kept in this browser too (with the clips, in its own storage), so a page made ready
 # to play with no signal can still be shown and read in its language after the app was closed. Forget clears them.
@@ -232,12 +234,12 @@ server._ask_google = _ask_google
 
 def _gemini_voice_post(url, body, key, timeout):
     """The expressive narrator (Gemini's voice), asked from the browser. Everything else about it is the Mac's own:
-    the order 3.8 Flash, 3.1 Flash, 2.5 Flash, each resting by itself, the checks on the reading, the saved clips and
+    the order of models and keys (server.GEMINI_STEPS), each resting by itself, the checks on the reading, the saved clips and
     the standard voice when none can read. (status, text); status 0 when Gemini could not be reached or was too slow."""
     if TEST_VOICE:                                 # test mode: a higher hum than the standard voice's, nothing sent
         asked = json.loads(body.decode("utf-8"))
         words = asked["contents"][0]["parts"][0]["text"].split("## TRANSCRIPT", 1)[-1]
-        LOG.append({"geminiVoice": url.split("/models/")[-1].split(":")[0]})
+        LOG.append({"geminiVoice": url.split("/models/")[-1].split(":")[0], "second": bool(key) and key == server.gemini_key2()})
         hum = base64.b64decode(_tone(words)["audioContent"])
         n = (len(hum) - 44) // 2
         a = array.array("h", (int(2200 * math.sin(2 * math.pi * 294 * i / server.RATE) * min(1.0, i / 1200, (n - i) / 1200))
@@ -719,6 +721,48 @@ def explain_gemini(code, msg):
 
 
 _spent = {}                                        # model -> time its free quota ran out: skipped for a while
+# 22 Dec 2026: a model whose free allowance for the DAY is used up is left alone until Google's day begins again (about
+# 1:30 pm in India), and that is kept with the settings, so opening the app again does not ask it (8 seconds each time).
+_spent_file = [None]
+
+
+def _load_spent():
+    if _spent_file[0] is None:
+        _spent_file[0] = {}
+        try:
+            with open(SPENT_FILE, encoding="utf-8") as f:
+                _spent_file[0] = {str(k): float(v) for k, v in json.load(f).items()}
+        except (OSError, ValueError, AttributeError, TypeError):
+            pass
+        for m, until in _spent_file[0].items():
+            if until > server.time.time():
+                _spent[m] = until - 900                # arrange.model_order leaves a model out for 900 s after this
+
+
+def _day_spent(model):
+    _load_spent()
+    until = server.time.time() + server._until_pacific_midnight()
+    _spent[model] = until - 900
+    _spent_file[0][model] = until
+    try:
+        with open(SPENT_FILE, "w", encoding="utf-8") as f:
+            json.dump(_spent_file[0], f)
+    except OSError:
+        pass
+
+
+def _forget_spent():                               # another key: another allowance
+    _spent.clear()
+    _spent_file[0] = {}
+    try:
+        os.remove(SPENT_FILE)
+    except OSError:
+        pass
+
+
+def _order(models):
+    _load_spent()
+    return arrange.model_order(models, _spent, server.time.time())
 
 # 20 Dec 2026: a PDF's pages checked against its text (webproof.js). Quick, careful readers first; the worker moves a
 # request on to the next model whenever one is slow or busy, and the first good answer wins.
@@ -726,20 +770,19 @@ CHECKERS = ("gemini-3.8-flash", "gemini-3.5-flash", "gemini-4-hydrogen", "gemini
 
 
 def page_check_models():
-    return json.dumps(arrange.model_order(CHECKERS, _spent, server.time.time()))
+    return json.dumps(_order(CHECKERS))
 
 
 def note_spent(spent_json):
     for x in json.loads(spent_json or "[]"):
-        _spent[x] = server.time.time()
+        _day_spent(x)
 
 
 def _post_gemini(data, timeout=60000, models=None):
     """(status, text) of the first model that answers. A model whose free quota is used up (429), that is busy (503),
     retired (404) or too slow is passed over for the next; one that ran out of quota is skipped for 15 minutes."""
     from js import XMLHttpRequest
-    now = server.time.time()
-    order = arrange.model_order(models or arrange.MODELS, _spent, now)
+    order = _order(models or arrange.MODELS)
     status, text = 0, ""
     for model in order:
         try:
@@ -868,7 +911,7 @@ def _ask_gemini_read(body):
     if _defer_reads[0] and _defer_reads[1]:
         raise ReadPending(json.dumps({"key": key, "body": json.dumps(body, ensure_ascii=False), "limit": arrange.READ_LIMIT,
                                       "hedge": arrange.READ_HEDGE,
-                                      "models": arrange.model_order(arrange.READERS, _spent, server.time.time())}, ensure_ascii=False))
+                                      "models": _order(arrange.READERS)}, ensure_ascii=False))
     status, text = _post_gemini(json.dumps(body, ensure_ascii=False), arrange.READ_TIMEOUT, models=arrange.READERS)
     if status != 200:
         if not status:
@@ -1311,10 +1354,10 @@ def set_progress(fn):
     _progress_out[0] = fn
 
 
-def _emit(kind, message, done=None, total=None):
+def _emit(kind, message, done=None, total=None, **more):
     if _progress_out[0] is not None:
         try:
-            _progress_out[0](json.dumps({"kind": kind, "message": message, "done": done, "total": total}))
+            _progress_out[0](json.dumps(dict({"kind": kind, "message": message, "done": done, "total": total}, **more), ensure_ascii=False))
         except Exception:
             pass
 
@@ -1343,7 +1386,7 @@ def run_deferred():
 # here: asking one sentence at a time is what made 390 sentences take over 10 minutes when Gemini was busy. What is
 # still missing after TR_TIME seconds is reported, and "Try again" asks for those sentences only.
 TR_TIME = 115                                      # seconds for a whole translation, whatever Gemini does
-BRIEF_WAIT = 12
+BRIEF_WAIT = 8                                     # (12 until 22 Dec 2026; the light models answer in 2 to 5 seconds)
 BATCH_SENTENCES, BATCH_LETTERS = 36, 4500          # a batch this size comes back in about 10 to 15 seconds
 _PREFETCH = {}                                     # (system, prompt) fingerprint -> Gemini's words
 _NO_ASK = [None]                                   # while a planned translation is put together: why nothing more is asked
@@ -1421,6 +1464,7 @@ def _tr_batches(plan, units, todo, most, letters):
     system, left = brain._tr_system(mode), TR_TIME - (server.time.time() - plan["began"])
     groups, size = [], 0
     for u in todo:
+        # (22 Dec 2026: smaller first batches were tried and measured slower: more answers were refused and asked again)
         if not groups or len(groups[-1]) >= most or size + len(u) > letters:
             groups.append([])
             size = 0
@@ -1444,7 +1488,7 @@ def _tr_batches(plan, units, todo, most, letters):
             entries.append(e)
         r = _request(json.dumps({"brief": plan["brief"], "sentences": entries}, ensure_ascii=False), system,
                      sorted(arrange.TRANSLATING, key=lambda m: sum(m in plan["refused"].get(u, ()) for u in group)),
-                     15, max(5, round(left)))      # a model whose answer was refused is the last to be asked again
+                     10, max(5, round(left)))      # a model whose answer was refused is the last to be asked again
         plan["batches"][r["key"]] = group
         out.append(r)
     return out
@@ -1463,9 +1507,9 @@ def _tr_requests(plan):
         words = [brain.tr_template(u, privacy)[0] for u in units]
         text = "\n".join(words)
         plan["brief"] = "The piece opens: " + " ".join(words)[:600]
-        plan["first"] = [_request(text[:40000], brain.BRIEF_SYSTEM, arrange.BRIEFING, 5, BRIEF_WAIT)]
+        plan["first"] = [_request(text[:40000], brain.BRIEF_SYSTEM, arrange.BRIEFING, 3, BRIEF_WAIT)]
         if mode in brain.MASKED_MODES and privacy == "cloud":
-            plan["first"].append(_request(text[:14000], brain.MYTH_SYSTEM, arrange.BRIEFING, 5, BRIEF_WAIT))
+            plan["first"].append(_request(text[:14000], brain.MYTH_SYSTEM, arrange.BRIEFING, 3, BRIEF_WAIT))
         _emit("translate", "Reading the whole piece first\u2026", len(units) - len(todo), len(units))
         if len(units) > 3:
             return plan["first"]
@@ -1513,7 +1557,23 @@ def _tr_settle(plan, group, text, model):
     done = len(units) - len(todo)
     if plan["job"] in server.TRANSLATE_JOBS:
         server.TRANSLATE_JOBS[plan["job"]].update(done=done, total=len(units))
-    _emit("translate", "Translating: %d of %d sentences" % (done, len(units)), done, len(units))
+    _emit("translate", "Translating: %d of %d sentences" % (done, len(units)), done, len(units),
+          job=plan["job"], ready=_tr_ready(plan))
+
+
+def _tr_ready(plan):
+    """[index, result] of each sentence finished since the last time: the page shows and reads an article as soon as all
+    of its own sentences are in, without waiting for the others (22 Dec 2026)."""
+    units, todo = _tr_units(plan)
+    todo, sent = set(todo), plan.setdefault("sent", set())
+    if "parts" not in plan:
+        plan["parts"] = [server.reading_pieces(s)[0] for s in plan["sentences"]]
+    new = [i for i, parts in enumerate(plan["parts"]) if i not in sent and not any(p in todo for p in parts)]
+    if not new:
+        return []
+    sent.update(new)
+    made = server.translate_document([plan["sentences"][i] for i in new], plan["mode"], plan["privacy"])
+    return [[i, r] for i, r in zip(new, made) if r["ok"]]
 
 
 def deferred_requests():
@@ -1541,7 +1601,7 @@ def supply(replies_json):
         if r.get("model"):
             _post_gemini.model = r["model"]
         for m in r.get("spent") or []:
-            _spent[m] = server.time.time()
+            _day_spent(m)
         if r.get("status") == 200:
             text = _reply_text(r.get("text") or "")
             if text is not None and plan and r["key"] in plan["batches"]:
@@ -1667,7 +1727,7 @@ def _plan_ask(key, parts, system, models):
             and (not p["held"] or system == p["first"])):
         p["keys"].add(key)
         p["out"].append({"key": key, "body": _text_body(parts, system),
-                         "models": arrange.model_order(models, _spent, server.time.time())})
+                         "models": _order(models)})
         if p["first"] is None:
             p["first"] = system
     p["held"] = True
@@ -1954,7 +2014,7 @@ def marked_request(job, n):
     LOG.append({"marked_request": n, "pictures": body.count('"inlineData"'), "size": len(body)})
     if os.path.exists(m["kept"][n]) and not TEST_VOICE:
         return ""
-    return json.dumps({"body": body, "models": arrange.model_order(marks.READERS, _spent, server.time.time())}, ensure_ascii=False)
+    return json.dumps({"body": body, "models": _order(marks.READERS)}, ensure_ascii=False)
 
 
 def _stand_in_marked(m, n):
@@ -1969,7 +2029,7 @@ def marked_answer(job, n, status, text, model, spent="[]"):
     {"error"} when there was no print, or {"again": true, "not": model} when another model should try once."""
     m = _marking[job]
     for x in json.loads(spent or "[]"):
-        _spent[x] = server.time.time()
+        _day_spent(x)
     if not any(m["lines"][n]):
         return json.dumps({"error": "There is no print inside the boundary of article %d." % (n + 1)})
     found, kept = None, m["kept"].get(n)
@@ -2102,10 +2162,29 @@ def _web_routes(method, path, headers, data):
         with open(GEMINI_FILE, "w", encoding="utf-8") as f:
             f.write(key)
         server._gemini["rest"].clear()             # a new key: every voice model may try again
+        _forget_spent()
         return _reply(200, {"ok": True})
     if path == "/api/gemini-forget":
         try:
             os.remove(GEMINI_FILE)
+        except OSError:
+            pass
+        server._gemini["rest"].clear()
+        return _reply(200, {"ok": True})
+    if path == "/api/gemini-key2":
+        key = (json.loads(data.decode("utf-8") or "{}").get("key") or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_.\-]{20,200}", key):
+            return _reply(400, {"error": "That does not look like a Gemini API key."})
+        if key == gemini_key():
+            return _reply(400, {"error": "This is the same key as the first one. The second key must come from a project with billing switched on."})
+        with open(GEMINI_FILE2, "w", encoding="utf-8") as f:
+            f.write(key)
+        server._gemini["rest"].clear()
+        server._gemini["docs"].clear()             # a document that had stepped down may read with the best voice again
+        return _reply(200, {"ok": True})
+    if path == "/api/gemini-forget2":
+        try:
+            os.remove(GEMINI_FILE2)
         except OSError:
             pass
         server._gemini["rest"].clear()

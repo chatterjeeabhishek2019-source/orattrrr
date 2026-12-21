@@ -316,9 +316,10 @@ def arranged_split(lines, colour_map, jpeg_b64, ask, layout):
 # 20 Dec 2026 (c): the three strongest readers first, then three more, so a busy evening no longer hands the page to
 # Google's reading after three refusals. In the browser the worker asks them (worker.js readPage), moving on whenever
 # one is busy or slow, and coming back to one whose busy spell has passed.
-READERS = ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-flash-latest")
+READERS = ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-flash-latest",
+           "gemini-flash-lite-latest")               # 22 Dec 2026: the light one last; it read a test page 99.6% the same
 READ_TIMEOUT = 240000                              # a whole page with high thinking takes a minute or two
-READ_HEDGE = 100                                   # seconds without an answer before a second model is asked as well
+READ_HEDGE = 25                                    # seconds without an answer before a second model is asked as well
 READ_LIMIT = 330                                   # seconds at most for one page, all models together
 
 READ_SYSTEM = """You are the eyes of a reading tool for a listener in India with poor eyesight. The photo shows one printed newspaper or magazine page (sometimes two facing pages). Transcribe every article on it so that it can be read aloud.
@@ -394,7 +395,9 @@ def page_parts(img):
     return parts
 
 
-def read_request(parts, thinking="high"):
+# 22 Dec 2026: low thinking. On a saved newspaper article it gave the same words as high (99.85% like the kept reading,
+# both), in 17 s instead of 30 s: the close-ups are what make the words right, not the thinking.
+def read_request(parts, thinking="low"):
     """The request that asks Gemini to read the whole page (parts: page_parts)."""
     return {"systemInstruction": {"parts": [{"text": READ_SYSTEM}]},
             "contents": [{"role": "user", "parts": parts}],

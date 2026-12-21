@@ -295,9 +295,14 @@ async function pumpTranslation() {
       statusBox(trWork.message = what() + "…");
       let error = "";
       try {
-        const got = await translateList(ask, t.lang, t.privacy, (job, message) => {
+        const got = await translateList(ask, t.lang, t.privacy, (job, message, ready) => {
           if (mine !== trToken || t.halt) return false;
           t.job = job;
+          if (ready && ready.length) {               // 22 Dec 2026: an article whose sentences are all in is shown and read at once
+            const was = ks.filter((x) => isReady(x, t)).length;
+            ready.forEach(([i, r]) => { if (ask[i] != null && !(t.store.get(ask[i]) || {}).ok) t.store.set(ask[i], r); });
+            if (ks.filter((x) => isReady(x, t)).length > was) { paint(); settleWaiters(); told(); }
+          }
           if (message) statusBox(trWork.message = what() + ": " + message.replace(/^Translating: /, ""));
           return true;
         });
