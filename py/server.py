@@ -483,19 +483,23 @@ def gemini_state():
             "resting": int(gemini_rest_info()[0]), "why": gemini_rest_info()[1],
             "model": GEMINI_SHORT.get(step[0], "") if step else "", "paid": bool(step and step[1] == 2),
             "backup": bool(step and step != first and step[0] != GEMINI_STEPS[0][0]), "today": gemini_today(),
+            "steps": [{"name": GEMINI_SHORT.get(st[0], st[0]), "key": st[1], "resting": int(_rest_of(st)[0]), "why": _rest_of(st)[1]}
+                      for st in _open_steps()],
             "paidMinutes": round(secs / 60.0, 1), "why2": _gemini["rest"].get(("*", 2), (0, ""))[1] if gemini_key2() and _rest_of(("*", 2))[0] else ""}
 
 
 def _until_pacific_midnight():
-    """Google's free daily allowance starts again at midnight, Pacific time."""
-    try:
-        from zoneinfo import ZoneInfo
-        import datetime
-        now = datetime.datetime.now(ZoneInfo("America/Los_Angeles"))
-        nxt = (now + datetime.timedelta(days=1)).replace(hour=0, minute=5, second=0, microsecond=0)
-        return max(600, (nxt - now).total_seconds())
-    except Exception:
-        return 3 * 3600
+    """Seconds until Google's free daily allowance starts again: midnight, Pacific time (1:30 pm in India, 12:30 pm in the
+    American summer). Worked out by rule: the web app's Python has no list of time zones (22 Dec 2026: it used to say 3 h)."""
+    import datetime
+    utc = datetime.datetime.utcfromtimestamp(time.time())
+    def sunday(month_, nth):                          # the nth Sunday of a month: American clocks change at 2 am local time
+        first = datetime.datetime(utc.year, month_, 1)
+        return first + datetime.timedelta(days=(6 - first.weekday()) % 7 + 7 * (nth - 1))
+    summer = sunday(3, 2) + datetime.timedelta(hours=10) <= utc < sunday(11, 1) + datetime.timedelta(hours=9)
+    local = utc - datetime.timedelta(hours=7 if summer else 8)
+    nxt = (local + datetime.timedelta(days=1)).replace(hour=0, minute=5, second=0, microsecond=0)
+    return max(600, (nxt - local).total_seconds())
 
 
 def gemini_today():
