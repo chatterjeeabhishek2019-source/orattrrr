@@ -185,7 +185,7 @@ DATE_DMY = re.compile(r"(?<![A-Za-z0-9/])(\d{1,2})(?:st|nd|rd|th)?[\s\-]+" + MON
                       r"(?:\.(?=,?\s*['\d]))?(?:,?[\s\-]+((?:19|20)\d\d|'?\d\d)(?!\d))?(?![A-Za-z])")
 DATE_MDY = re.compile(r"(?<![A-Za-z])" + MON + r"\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?!\d)(?:,?\s+((?:19|20)\d\d)(?!\d))?")
 TIME = re.compile(r"(?<![\d:])(\d{1,2}):(\d{2})(?:\s?([AaPp])(?:\.[Mm]\.|[Mm]\b))?(?![\d:])")
-PHONE = re.compile(r"(?:\+91[\s\-]?)?(?<!\d)[6-9]\d{9}(?!\d)")
+PHONE = re.compile(r"(?:\+91[\s\-]?)?(?<!\d)[6-9]\d{9}(?!\d)|(?<![\d.,/\-])0\d{2,4}\s?[\-\s]\s?\d{6,8}(?!\d)")   # a mobile, or 011-23456789
 LONG = re.compile(r"(?<!\d)\d{4}(?:[ \-]\d{2,4}){1,4}(?!\d)|(?<!\d)\d{9,}(?!\d)")
 YEAR_RANGE = re.compile(r"(?<![\d\-])((?:19|20)\d\d)[\-–](\d\d)(?![\d\-])")
 PERCENT = re.compile(r"(?<![\d.,])(\d+(?:,\d+)*(?:\.\d+)?)\s?(?:%|percent\b|प्रतिशत)")
@@ -323,7 +323,8 @@ def _make_phone(m, lang, before):
     if raw.startswith("+"):
         groups.append(_w(["plus"]) + _digits(digits[:2], [2], False, lang)[0])
         digits = digits[2:]
-    groups += _digits(digits, [3, 3, 4], True, lang)
+    code = len(re.match(r"\d+", raw).group(0)) if digits.startswith("0") and raw[0] == "0" else 0
+    groups += _digits(digits, [code, 4, 4] if code else [3, 3, 4], not code, lang)
     return _item("phone", raw, groups, True, "[PHONE NUMBER]")
 
 
@@ -1184,10 +1185,40 @@ def pause_marks(text):
     return text
 
 
+_MONEY_BEFORE = re.compile(r"(?:(?<![A-Za-z])U\s?S\s?)?([$€£])\s*$")
+_MONEY_UNIT = re.compile(r"\s*(thousand|million|billion|trillion|crores?|lakhs?|mn|bn|m|हज़ार|लाख|करोड़|मिलियन|बिलियन)(?![A-Za-z\u0900-\u0963])", re.I)
+_MONEY = {"en": {"$": "dollars", "€": "euros", "£": "pounds"}, "hi": {"$": "डॉलर", "€": "यूरो", "£": "पाउंड"}}
+_MONEY_SHORT = {"mn": "million", "m": "million", "bn": "billion"}
+
+
+def _foreign_money(parts):
+    """"$1.5 billion": the sign is said after the figure and its unit, "one point five billion dollars"."""
+    parts = [dict(p) for p in parts]
+    for i, p in enumerate(parts[1:], 1):
+        before = parts[i - 1]
+        if p["t"] != "item" or p["kind"] != "number" or before["t"] != "text":
+            continue
+        m = _MONEY_BEFORE.search(before["s"])
+        if not m:
+            continue
+        before["s"] = before["s"][:m.start()]
+        lang = "hi" if any(t[2] == "hi" for g in p["groups"] for t in g) else "en"
+        words = " " + _MONEY[lang][m.group(1)]
+        after = parts[i + 1] if i + 1 < len(parts) and parts[i + 1]["t"] == "text" else None
+        unit = _MONEY_UNIT.match(after["s"]) if after else None
+        if unit:
+            after["s"] = " " + _MONEY_SHORT.get(unit.group(1).lower(), unit.group(1)) + words + after["s"][unit.end():]
+        elif after:
+            after["s"] = words + after["s"]
+        else:
+            parts.append({"t": "text", "s": words})
+    return parts
+
+
 def spoken(parts, keep_quotes=False):
     """The full sentence as it should be said, for an unmasked reading."""
     out = []
-    for p in parts:
+    for p in _foreign_money(parts):
         if p["t"] == "text":
             out.append(p["s"])
         elif p["t"] == "name":

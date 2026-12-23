@@ -238,7 +238,11 @@ def _gemini_voice_post(url, body, key, timeout):
     the standard voice when none can read. (status, text); status 0 when Gemini could not be reached or was too slow."""
     if TEST_VOICE:                                 # test mode: a higher hum than the standard voice's, nothing sent
         asked = json.loads(body.decode("utf-8"))
+        if "inlineData" in asked["contents"][0]["parts"][0]:        # the listener writes down what was last read
+            LOG.append({"geminiListen": url.split("/models/")[-1].split(":")[0]})
+            return 200, json.dumps({"candidates": [{"content": {"parts": [{"text": _gemini_voice_post.last}]}}]})
         words = asked["contents"][0]["parts"][0]["text"].split("## TRANSCRIPT", 1)[-1]
+        _gemini_voice_post.last = words
         LOG.append({"geminiVoice": url.split("/models/")[-1].split(":")[0], "second": bool(key) and key == server.gemini_key2()})
         hum = base64.b64decode(_tone(words)["audioContent"])
         n = (len(hum) - 44) // 2
@@ -265,6 +269,7 @@ def _gemini_voice_post(url, body, key, timeout):
         return 0, str(e)
 
 
+_gemini_voice_post.last = ""
 server._gemini_post = _gemini_voice_post
 server.gemini_key = lambda: gemini_key() or ("test-voice-needs-no-key" if TEST_VOICE else "")
 _mac_read_key = server.read_key
