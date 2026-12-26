@@ -98,7 +98,11 @@ function paintPicks() {
   bar.querySelector(".pn").textContent = n && whole ? n + " " + unit(n) : ticked.length + " paragraph" + (ticked.length === 1 ? "" : "s");
   bar.querySelector(".pm").textContent = short(chars);
   bar.querySelector(".pt").classList.toggle("hidden", !n && arts().length > 0);
+  const px = bar.querySelector(".px"); if (px) px.classList.toggle("hidden", !n || !whole || !!doc.book || n >= arts().length);        // whole articles only, and never all of them
 }
+
+// the articles picked, for the bar's Delete (webcut.js): every one with something ticked
+window.webPick = { whole: () => { syncOrder(); return order.slice(); } };
 
 // ------------------------------------------------------------------ the bar above the player
 const bar = el("div", "pickbar hidden"); bar.id = "pickBar"; bar.setAttribute("role", "region"); bar.setAttribute("aria-label", "What you picked");

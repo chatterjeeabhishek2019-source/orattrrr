@@ -583,5 +583,11 @@ function shiftPlaces(first, at, count) {
   const all = store.get(PLACES, {}); if (all[key]) { all[key].pi = to(all[key].pi); store.set(PLACES, all); }
   const list = marksHere(); if (list.length) setMarks(list.map((m) => Object.assign({}, m, { pi: to(m.pi) })));
 }
-window.WEBBOOKS = { shift: shiftPlaces, key: () => key, chosenUnits, sheetBox, onShelf: () => onShelf, shelfAdd: () => shelfAdd(), docKey, slim };
+// Articles deleted or brought back (webcut.js): the place and the bookmarks go where their paragraph went, or go with it.
+function remapPlaces(to) {
+  const all = store.get(PLACES, {}), at = all[key];
+  if (at) { const n = to(at.pi); if (n >= 0) at.pi = n; else delete all[key]; store.set(PLACES, all); }
+  const list = marksHere(); if (list.length) setMarks(list.map((m) => Object.assign({}, m, { pi: to(m.pi) })).filter((m) => m.pi >= 0));
+}
+window.WEBBOOKS = { remap: remapPlaces, marks: () => marksHere(), addMarks: (list) => setMarks(marksHere().concat(list)), shift: shiftPlaces, key: () => key, chosenUnits, sheetBox, onShelf: () => onShelf, shelfAdd: () => shelfAdd(), docKey, slim };
 })();

@@ -526,6 +526,7 @@ start = function (list) {                          // eslint-disable-line no-glo
   return out;
 };
 function grow(add, x) {
+  if (x && x.to != null && live && live.at.get(x.to) === -1) return window.webCut.late(x.to, add, x.k + 1);      // it goes on from an article deleted meanwhile
   const at0 = doc.paras.length, reading = qpos >= 0 && queue.length, last = flat.map((f, i) => i).filter((i) => !isHeld(flat[i])).pop();
   const toTheEnd = reading && goOn && queue[queue.length - 1] === last, to = x && x.to != null && live && live.at.has(x.to) ? live.at.get(x.to) : null, d = append(doc, add, x ? x.k : 0, to);
   d.baseKey = B.key(); d.proofTried = true; d.markWant = live && live.done < live.n ? live.n : 0;
@@ -604,7 +605,7 @@ show = function (d, how) {                         // eslint-disable-line no-glo
   if (!(how && how.keep)) {
     open.asked = null; if (live) { live.batch.cancel(); live = null; }
     if (d.markJob && d.markJob !== opening) {      // a kept copy, opened again: if it was left before the end, it says so
-      if (d.markWant) { const t = "You marked " + d.markWant + " articles and left before all were read; " + (d.articles || []).length + " are here. Open the photos again for the others."; if (!d.notes.includes(t)) d.notes = [t].concat(d.notes); }
+      if (d.markWant) { const t = "You marked " + d.markWant + " articles and left before all were read; " + ((d.articles || []).length + (d.bin || []).length) + " are here. Open the photos again for the others."; if (!d.notes.includes(t)) d.notes = [t].concat(d.notes); }
       delete d.markJob; delete d.proofTried;       // and it is read through for sense now, if it never was
     }
     opening = "";
@@ -622,5 +623,9 @@ canTidy = () => !(doc && doc.marked) && pageTidy();                             
 const pageProof = runProofread;
 runProofread = function () { if (live) return say("The other articles are still being read. They are checked together once all are here.", true); return pageProof.apply(this, arguments); };      // eslint-disable-line no-global-assign
 $("proofread").onclick = $("proofreadNow").onclick = () => runProofread();
-window.webMark = { isPhoto, readable, whole, open, state: () => S, photos: () => P, view: V };
+// articles deleted or brought back while others are still being read (webcut.js)
+const idAt = (n) => { let id = ""; if (live) live.at.forEach((v, k) => { if (v === n) id = k; }); return id; };
+const renumber = (art) => { if (live) live.at.forEach((v, k) => live.at.set(k, v < 0 ? -1 : art(v))); };
+const back = (id, n) => { if (live && live.at.has(id)) live.at.set(id, n); };
+window.webMark = { idAt, renumber, back, isPhoto, readable, whole, open, state: () => S, photos: () => P, view: V };
 })();

@@ -1036,6 +1036,25 @@ body.picking.arrived { padding-bottom: calc(var(--dockh, 0px) + 90px); }
    they look fine and the crossbars of e, A and H stay visible. */
 * { font-optical-sizing: none; }
 h1.big { font-variation-settings: "opsz" var(--ol); }
+
+/* 26 Dec 2026 (b): deleting articles from the list (webcut.js) */
+#contentsList li .pickfoot button.cutone { width: auto; min-height: 40px; margin: 0 0 0 auto; padding: 0 2px 0 14px; display: inline-flex; grid-template-columns: none; align-items: center; background: none; border: 0; color: var(--soft); font: inherit; letter-spacing: inherit; text-transform: inherit; cursor: pointer; transform: none; }
+#contentsList li .pickfoot button.cutone:hover { color: var(--bad); transform: none; }
+.cutline { display: block; width: 100%; min-height: 46px; padding: 0; text-align: left; background: none; border: 0; color: var(--soft); font: italic 400 16px/1.4 var(--read); cursor: pointer; }
+.cutline:hover { color: var(--ink); } .cutline.hidden, .cutsnack.hidden { display: none; }
+.cutsnack { position: fixed; z-index: 31; left: 50%; transform: translateX(-50%); bottom: calc(var(--dockh, 0px) + 10px); width: min(620px, calc(100vw - 20px)); display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 16px;
+  background: var(--ink); color: var(--solid-ink); box-shadow: 0 8px 30px rgba(0, 0, 0, .28); font: 400 16px/1.35 var(--read); }
+.cutsnack span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.cutsnack button { flex: none; min-height: 46px; padding: 0 16px; border: 0; background: var(--solid-ink); color: var(--ink); font: var(--capw) var(--cap)/1 var(--ui); letter-spacing: .12em; text-transform: uppercase; cursor: pointer; }
+.pickbar .px { padding: 0 10px; border: 1px solid color-mix(in srgb, var(--solid-ink) 45%, transparent); }
+@media (max-width: 520px) {                        /* three things to press: on a line of their own */
+  .cancut .pickbar { flex-wrap: wrap; } .cancut .pickbar .pw { flex: 1 0 calc(100% - 60px); }
+  .cancut .pickbar .px, .cancut .pickbar .pt, .cancut .pickbar .pgo { flex: 1 1 0; justify-content: center; }
+  .cancut .pickbar .px { margin-left: 4px; }
+  body.cancut.picking.arrived { padding-bottom: calc(var(--dockh, 0px) + 144px); }
+}
+body.picking .cutsnack { bottom: calc(var(--dockh, 0px) + 84px); }
+@media (max-width: 520px) { body.picking.cancut .cutsnack { bottom: calc(var(--dockh, 0px) + 128px); } }
 </style>
 </head>
 <body>
@@ -4010,5 +4029,6 @@ refreshState(true);
 <script src="webmark.js"></script>
 <script src="webtone.js"></script>
 <script src="webproof.js"></script>
+<script src="webcut.js"></script>
 </body>
 </html>

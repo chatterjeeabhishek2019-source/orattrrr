@@ -90,14 +90,15 @@ function combine(d, add, to, piece) {
 
 // ------------------------------------------------------------------ drawing it without losing the place or the reading
 function swap(r) {                                 // r: { doc, at, count, first } from combine
-  const mapPi = (pi) => pi + r.first + (pi + r.first >= r.at ? r.count : 0), mapArt = (k) => (k === "all" && arts(r.doc).length ? 0 : k);
+  // an article taken out or put back (webcut.js) says itself where each paragraph and article goes; -1: nowhere
+  const mapPi = r.map || ((pi) => pi + r.first + (pi + r.first >= r.at ? r.count : 0)), mapArt = (k) => (k === "all" ? (arts(r.doc).length ? 0 : k) : r.art ? r.art(k) : k);
   const start1 = new Map(); flat.forEach((f, i) => { if (!start1.has(f.para)) start1.set(f.para, i); });
   const rd = qpos >= 0 && queue.length ? { units: queue.map((i) => [flat[i].para, i - start1.get(flat[i].para)]), pos: qpos, playing, heads: headlinesMode,
     clean: !interlude && playerUnit === queue[qpos] && !window.webOnHum(), heard: TR.holdHeard() } : null;
-  const was = privacy, top = [...document.querySelectorAll("#doc .para")].find((x) => x.getBoundingClientRect().bottom > 80);
+  const was = privacy, top = [...document.querySelectorAll("#doc .para")].find((x) => x.getBoundingClientRect().bottom > 80 && mapPi(+x.querySelector(".box").dataset.para) >= 0);
   const seen = top ? { pi: mapPi(+top.querySelector(".box").dataset.para), y: top.getBoundingClientRect().top } : null, y = scrollY;
   const card = !!$("resumeBox");                   // "You stopped at…" belongs to opening a document, not to this
-  B.shift(r.first, r.at, r.count);
+  if (!r.map) B.shift(r.first, r.at, r.count);
   show(r.doc, { keep: true });
   if (was) { const c = document.querySelector("input[name=privacy][value=" + was + "]"); if (c) { c.checked = true; c.dispatchEvent(new Event("change")); } }
   if (!card && $("resumeBox")) $("resumeBox").remove();
@@ -106,6 +107,12 @@ function swap(r) {                                 // r: { doc, at, count, first
   if (now && y > 0) scrollBy(0, now.closest(".para").getBoundingClientRect().top - seen.y);
   if (!rd) return;
   const start2 = new Map(); flat.forEach((f, i) => { if (!start2.has(f.para)) start2.set(f.para, i); });
+  if (r.map) {                                     // what was deleted is no longer read; from the middle of it, on to what comes next
+    const stay = rd.units.map(([pi]) => mapPi(pi) >= 0), next = stay.indexOf(true, rd.pos);
+    if (next < 0) { rd.heard(mapArt); queue = []; stop(); return; }
+    if (next !== rd.pos) rd.clean = false;
+    rd.pos = stay.slice(0, next).filter(Boolean).length; rd.units = rd.units.filter((u, n) => stay[n]);
+  }
   queue = rd.units.map(([pi, k]) => start2.get(mapPi(pi)) + k).filter((i) => flat[i]);
   if (queue.length !== rd.units.length) { queue = []; return; }
   if (r.count && !rd.heads) {                      // the article it continues is still to be read to its end: go on into the new part

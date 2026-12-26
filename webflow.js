@@ -193,6 +193,8 @@ const told = () => { if (window.webArtPaint) window.webArtPaint(); };
 window.webTr = {
   // the page is drawn again while something is read (a scan was added): the reading keeps its languages
   holdHeard() { const h = hearing() ? { lang: heard.lang, map: new Map(heard.map) } : null; return (to) => { heard = h ? { lang: h.lang, queue, map: new Map([...h.map].map(([k, l]) => [to(k), l])) } : null; }; },
+  // articles are numbered afresh (webcut.js): work under way is asked for again by the redraw, under the new numbers
+  renumber() { waiters.splice(0).forEach((w) => w.reject(new Error("The list of articles changed."))); setTimeout(() => failedKeys.clear(), 50); },
   langOf, setOwn, hearOf, keyNow, ids: () => { idOf(0); return ids.slice(); }, name: (l) => nameOf(l),
   state(k) {                                       // for an article's Translate button
     const lang = langOf(k), t = shownT(k);
