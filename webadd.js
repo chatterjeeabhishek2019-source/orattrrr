@@ -306,9 +306,8 @@ async function place(j) {
   if (to != null && typeof to === "string" && to !== "all") { const n = TR.ids().indexOf(to); to = n >= 0 ? n : arts(doc).findIndex((a) => same(a.title, j.title)); if (to < 0) to = null; }
   // the corrections may have changed how many articles were found
   const n0 = arts(doc).length || 1, piece = j.piece != null && j.piece < arts(j.add).length ? j.piece : null;
-  const shelf = B.onShelf(), r = combine(doc, j.add, to, piece);
+  const r = combine(doc, j.add, to, piece);
   swap(r);
-  if (shelf) { try { await B.shelfAdd(); } catch (e) {} }
   const now = arts(doc), fresh = now.length - n0, heldNew = Object.keys(held).some((k) => k === "all" ? to === "all" : +k >= n0 || +k === to);
   const done = (to == null ? (fresh > 1 ? "Added as " + fresh + " new articles" : "Added as article " + now.length + (now.length ? ": “" + clean(now[now.length - 1].title) + "”" : "")) :
     to === "all" ? "Added to the end of this text" : "Added to the end of “" + clean(now[to].title) + "”" + (fresh > 0 ? ", and " + fresh + " new " + unit(fresh) : "")) + "." + (j.note || "")

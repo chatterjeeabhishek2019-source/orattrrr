@@ -239,13 +239,28 @@ async function shelfOp(mode, fn) {
 }
 const shelfAll = () => shelfOp("readonly", (st) => st.getAll()).catch(() => []);
 const shelfGet = (k) => shelfOp("readonly", (st) => st.get(k)).catch(() => null);
+// A kept copy is read and written back in one step, so nothing saved in between is lost. -> whether it is on the shelf
+async function shelfEdit(k, fn) {
+  let there = false;
+  await shelfOp("readwrite", (st) => { const r = st.get(k); r.onsuccess = () => { if (r.result) { there = true; fn(r.result); st.put(r.result); } }; });
+  return there;
+}
+function shelfCopy(d, k) {                         // what is kept of a document
+  const c = slim(d); if (!c.fullKey) c.baseKey = k;                 // opened again it is the same document, whatever was changed
+  return { title: d.title, doc: c, chapters: (d.articles || []).filter((a) => a.title !== "Opening pages" && !a.extra).length, book: !!d.book };
+}
+// The open page was changed (articles deleted, a photo added, proofread, other chapters): the copy on the shelf follows.
+function shelfSave() {
+  const d = doc, k = key; if (!d || !onShelf) return;
+  shelfEdit(k, (it) => Object.assign(it, shelfCopy(d, k), { opened: Date.now() })).then(renderShelf)
+    .catch((e) => say("The copy on your bookshelf could not be brought up to date: " + (e && e.message ? e.message : e), true));
+}
 let onShelf = false;
 async function shelfAdd() {
   if (!doc) return;
-  const kind = pendingKind || "file";
+  const kind = pendingKind || "file", now = Date.now(), copy = Object.assign({ key, kind, added: now, opened: now }, shelfCopy(doc, key));
   try {
-    await shelfOp("readwrite", (st) => st.put({ key, title: doc.title, kind, added: Date.now(), opened: Date.now(), doc: slim(doc),
-      chapters: (doc.articles || []).filter((a) => a.title !== "Opening pages" && !a.extra).length, book: !!doc.book }));
+    await shelfOp("readwrite", (st) => st.put(copy));
     onShelf = true; paintShelfBtn(); renderShelf(); say("Kept on your bookshelf, on this phone.");
   } catch (e) { say("The bookshelf is full or not allowed in this browser: " + (e && e.message ? e.message : e), true); }
 }
@@ -254,9 +269,8 @@ let shelfAt = 0;
 async function shelfTouch(at) {
   if (!onShelf || Date.now() - shelfAt < 30000) return;
   shelfAt = Date.now();
-  const item = await shelfGet(key); if (!item) return;
-  item.opened = Date.now(); item.where = where(at.pi);
-  shelfOp("readwrite", (st) => st.put(item)).catch(() => {});
+  const place = where(at.pi);
+  shelfEdit(key, (it) => { it.opened = Date.now(); it.where = place; }).catch(() => {});
 }
 const shelfBtn = el("button", "btn"); shelfBtn.type = "button"; shelfBtn.id = "shelfBtn";
 shelfBtn.onclick = () => (onShelf ? shelfRemove(key) : shelfAdd());
@@ -294,10 +308,13 @@ async function shelfOpen(k) {
 // ------------------------------------------------------------------ hooked into opening a document
 const pageShow = show;
 show = function (d, how) {                          // eslint-disable-line no-global-assign
-  const out = pageShow.apply(this, arguments);
+  const same = !!(how && how.keep && doc && onShelf);               // the kept page itself, changed
+  if (same && !d.baseKey && !d.fullKey) d.baseKey = key;
+  const was = key, out = pageShow.apply(this, arguments);
   try {
-    key = docKey(d); onShelf = false; paintShelfBtn(); paintMarkBtn(); resumeCard(); decorateContents();
-    shelfGet(key).then((it) => { onShelf = !!it; paintShelfBtn(); if (it) { it.opened = Date.now(); shelfOp("readwrite", (st) => st.put(it)).catch(() => {}); } });
+    const k = key = docKey(d); onShelf = same && k === was; paintShelfBtn(); paintMarkBtn(); resumeCard(); decorateContents();
+    if (onShelf) shelfSave();
+    else shelfEdit(k, (it) => { it.opened = Date.now(); }).then((there) => { if (k === key) { onShelf = there; paintShelfBtn(); } }).catch(() => {});
   } catch (e) {}
   return out;
 };
@@ -589,5 +606,5 @@ function remapPlaces(to) {
   if (at) { const n = to(at.pi); if (n >= 0) at.pi = n; else delete all[key]; store.set(PLACES, all); }
   const list = marksHere(); if (list.length) setMarks(list.map((m) => Object.assign({}, m, { pi: to(m.pi) })).filter((m) => m.pi >= 0));
 }
-window.WEBBOOKS = { remap: remapPlaces, marks: () => marksHere(), addMarks: (list) => setMarks(marksHere().concat(list)), shift: shiftPlaces, key: () => key, chosenUnits, sheetBox, onShelf: () => onShelf, shelfAdd: () => shelfAdd(), docKey, slim };
+window.WEBBOOKS = { remap: remapPlaces, marks: () => marksHere(), addMarks: (list) => setMarks(marksHere().concat(list)), shift: shiftPlaces, key: () => key, chosenUnits, sheetBox, onShelf: () => onShelf, shelfAdd: () => shelfAdd(), shelfSave, docKey, slim };
 })();

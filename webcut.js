@@ -76,12 +76,11 @@ function withAgain(d, e) {                         // one deleted article back i
 // ------------------------------------------------------------------ drawing it
 let mine = false;                                  // the page is being drawn by this file
 function draw(r) {
-  const shelf = B.onShelf(); r.doc.baseKey = B.key();              // still the same document: its bookmarks and copies
+  r.doc.baseKey = B.key();              // still the same document: its bookmarks and copies
   if (body.classList.contains("sv-side") || body.classList.contains("sv-open")) closeSrc();
   B.remap(r.map); window.webMark.renumber(r.art); TR.renumber(r.art);
   try { clipLen.clear(); } catch (e) {}            // the length of each part's sound is kept by its number
   mine = true; try { window.webSwap(r); } finally { mine = false; }
-  if (shelf) B.shelfAdd().catch(() => {});
 }
 function family(n) {                               // a story and the side boxes tucked under it
   const list = [n], a = doc.articles;
@@ -117,6 +116,7 @@ function back(entries) {
 function late(id, add, page) {
   const e = doc && (doc.bin || []).find((x) => x.mid === id); if (!e) return;
   e.paras = e.paras.concat(add.paras.filter((p) => !p.headline).map((p) => Object.assign({}, p, { article: 0, page })));
+  recentUpdate(doc); B.shelfSave();                // nothing is drawn, so it is kept from here
 }
 
 // ------------------------------------------------------------------ a page handed back whole by a check begun earlier
@@ -160,6 +160,18 @@ const pageReset = resetToStart;
 resetToStart = function () { undo(""); return pageReset.apply(this, arguments); };      // eslint-disable-line no-global-assign
 $("home").onclick = resetToStart;
 playlistRemove = (n) => cut([n]);                  // eslint-disable-line no-global-assign -- web pages: the same, with Undo, and the reading goes on
+
+const pageMove = playlistMove;
+playlistMove = function (n, by) {                  // eslint-disable-line no-global-assign -- the bookmarks move with their page
+  const m = n + by, k = (doc && doc.articles || []).length;
+  if (k && m >= 0 && m < k && doc.paras.every((p) => p.article != null)) {
+    const order = doc.articles.map((a, i) => i); [order[n], order[m]] = [order[m], order[n]];
+    const to = []; let at = 0;
+    order.forEach((a) => doc.paras.forEach((p, i) => { if (p.article === a) to[i] = at++; }));
+    doc.baseKey = B.key(); B.remap((i) => (to[i] == null ? -1 : to[i]));
+  }
+  return pageMove.apply(this, arguments);
+};
 
 // ------------------------------------------------------------------ what is seen
 const snack = el("div", "cutsnack hidden"); snack.id = "cutSnack"; snack.setAttribute("role", "status");

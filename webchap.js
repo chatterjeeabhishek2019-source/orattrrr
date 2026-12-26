@@ -239,7 +239,6 @@ async function addChapters(extra, then) {
   show(subset(full, got, doc.fullKey), { keep: true });
   const sorted = [...new Set(got)].sort((a, b) => a - b), fresh = sorted.findIndex((a) => !before.has(a));
   listen(after, Math.max(0, fresh));
-  if (B.onShelf()) B.shelfAdd();                   // the bookshelf keeps the chapters now open
   const n = got.filter((a) => full.articles[a].title !== OPENING && !isExtra(full.articles[a])).length;
   say(n + " of the book's " + chapterCount(full) + " chapters " + (n === 1 ? "is" : "are") + " open now.");
   if (then) then();
@@ -271,7 +270,6 @@ again.onchange = async () => {
     if (d.error) throw new Error(d.error);
     markScanned(d);
     show(d, { keep: true });
-    if (B.onShelf()) B.shelfAdd();
     resetZone();
     listen(want.after, Math.max(0, want.chosen.findIndex((k) => !want.before.has(k))));
     if (want.then) want.then();

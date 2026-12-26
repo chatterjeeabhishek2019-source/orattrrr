@@ -143,7 +143,6 @@ function land(fixes) {
   if (made) {
     noteFixes(doc);
     window.webSwap({ doc, at: 0, count: 0, first: 0 });
-    if (B.onShelf()) B.shelfAdd().catch(() => {});
   }
   return made;
 }
