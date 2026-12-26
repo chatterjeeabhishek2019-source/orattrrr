@@ -112,7 +112,7 @@ pausePlayback = function () {                      // eslint-disable-line no-glo
   if (window.webNoRetry) window.webNoRetry();
   if (window.webWoke) window.webWoke();            // waiting for the next part: its quiet sound stops too
   // a fade is made of small timed steps, and a page out of sight gets one step a second: the music went on for 15 seconds
-  if (document.hidden || yielded) music.el.forEach((a) => { if (!a.paused) { clearInterval(a._t); a.pause(); } });
+  if (document.hidden || yielded) musicCut();
   if (!busy() && !waiting()) quietNow();
   return out;
 };

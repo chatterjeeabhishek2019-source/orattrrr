@@ -59,7 +59,7 @@ const AHEAD = 40;
 let inFlight = 0;
 const failedKeys = new Set();
 window.webAhead = function () {
-  if (qpos < 0) return;
+  if (qpos < 0 || !doc || !flat[queue[qpos]]) return;           // the page was left while a part was being made
   while (inFlight < 2) {
     let next = -1;
     for (let k = qpos + 1; k < Math.min(queue.length, qpos + 1 + AHEAD); k++) {

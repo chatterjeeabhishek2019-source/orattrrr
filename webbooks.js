@@ -523,7 +523,7 @@ async function makeFiles(groups) {
       const put = async (pcm, level) => {                 // voice (or signature, or silence) with the music under it
         if (withMusic && bed.track && (level || bed.gain)) {
           const t = await musicPcm(bed.track), rms = (music.tracks[bed.track] || {}).rms || 0.2;
-          const want = Math.min(1, level * music.gain * VOICE_RMS / rms), out = new Float32Array(pcm.length), ramp = OUT_RATE * 1.5;
+          const want = Math.min(1, underVoice(level) * VOICE_RMS / rms), out = new Float32Array(pcm.length), ramp = OUT_RATE * 1.5;
           for (let i = 0; i < pcm.length; i++) {
             bed.gain += (want - bed.gain) / ramp * 4;
             out[i] = pcm[i] + t[bed.pos] * bed.gain; bed.pos = (bed.pos + 1) % t.length;

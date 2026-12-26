@@ -154,20 +154,24 @@ async function addFiles(files) {
   const line = () => "Reading " + (many ? (j.n || 0) + 1 + " of " + files.length + " scans" : "the scan") + "… You can go on listening.";
   tell(line(), "", [stop1]); say(line());
   try {
-    const docs = [];
-    for (const [n, f] of files.entries()) {
-      j.n = n; if (n) tell(line(), "", [stop1]);
-      // one photo: its articles are marked first, as on the front page (webmark.js); several are read as they are
-      const d = !many && window.webMark && window.webMark.isPhoto(f) ? await window.webMark.whole(f, { tell: (t) => { if (alive(j)) tell(t, "", [stop1]); }, alive: () => alive(j) })
-        : await (await sendFile(f, many)).json();
+    let docs = [], marked = null;
+    if (window.webMark && files.every(window.webMark.isPhoto)) {       // photos: their articles are marked first, as on the front page (webmark.js)
+      marked = await window.webMark.whole(files, { tell: (t) => { if (alive(j)) tell(t, "", [stop1]); }, alive: () => alive(j) });
       if (!alive(j)) return;
-      if (!d) return drop("Not added.");
+      if (!marked) return drop("Not added.");
+      if (marked === "whole") files = window.webMark.readable(files);
+      else { if (marked.error) throw new Error(marked.error); docs = [marked]; }
+    }
+    if (!docs.length) for (const [n, f] of files.entries()) {
+      j.n = n; tell(line(), "", [stop1]);
+      const d = await (await sendFile(f, many)).json();
+      if (!alive(j)) return;
       if (d.error) throw new Error(d.error);
       if (d.book && many) throw new Error("“" + f.name + "” is a whole book. Add it by itself.");
       if (!IMG.test(f.name)) j.kind = "file";
       docs.push(d);
     }
-    j.add = many ? await joinDocs(docs, { partial: true }) : docs[0];
+    j.add = docs.length > 1 ? await joinDocs(docs, { partial: true }) : docs[0];
     if (!alive(j)) return;
     if (!(j.add.paras || []).some((p) => p.sentences.join("").trim())) throw new Error("No words could be read in it. Try a closer, sharper photo.");
     j.name = many ? files.length + " scans" : files[0].name.replace(/\.[a-z0-9]+$/i, "");
@@ -264,7 +268,7 @@ async function check(j) {                          // as runProofread does for a
     const parts = d.parts.slice();
     for (const i of parts.keys()) if (parts[i].photo && !parts[i].proofread) { try { parts[i] = await proof(parts[i]); } catch (e) {} if (!alive(j) || !parts[i]) return null; }
     d = await joinDocs(parts, { partial: true }); photos = parts.map((x) => x.photo || "");
-  } else { photos = [d.photo]; d = await proof(d); }
+  } else { photos = (d.photos && d.photos.length ? d.photos : [d.photo]).slice(); d = await proof(d); }
   if (!alive(j) || !d) return null;
   j.checked = d;                                   // better than the first reading, whatever happens next
   const kept = { parts: d.parts, photo: d.photo, photos: d.photos, proofread: d.proofread };

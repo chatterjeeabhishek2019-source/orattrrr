@@ -1532,7 +1532,7 @@ def download_audio(units, privacy, speaker, use_brain=False, cues=None, music_ga
         n = min(n, len(buf) - o)
         times = s0 + np.arange(n, dtype="float32") / RATE
         env = np.interp(times, [k[0] for k in sg["keys"]], [k[1] for k in sg["keys"]])
-        gain = np.clip(env * music_gain * M_VOICE_RMS / rms, 0.0, 1.0).astype("float32")
+        gain = np.clip(np.minimum(env * music_gain, 0.7) * M_VOICE_RMS / rms, 0.0, 1.0).astype("float32")
         buf[o:o + n] += _looped(arr, n) * gain
     pcm_all = (np.clip(buf, -1.0, 1.0) * 32767).astype("<i2").tobytes()
     with tempfile.TemporaryDirectory() as d:

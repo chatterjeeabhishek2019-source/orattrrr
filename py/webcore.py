@@ -1002,6 +1002,7 @@ _photo_jpeg = {}                                   # id of each line of the phot
 extract._straighten = lambda path, pages: (pages, "")      # vision.py has already turned the photo, without asking Google again
 
 _mac_keep_photo = server.keep_photo
+server.KEEP_PHOTOS = 24                            # up to 20 photos are marked together (26 Dec 2026)
 
 
 def keep_photo(path, doc):
@@ -1957,7 +1958,7 @@ def outline(name, data):
                 or layout.continuation(copies(), pages[0]["map"])
         except Exception as e:                     # no suggestions: the page starts without outlines
             LOG.append({"outline": repr(e)})
-        while len(_outlined) > 2:
+        while len(_outlined) > 23:                 # several photos are marked together (26 Dec 2026)
             _outlined.pop(next(iter(_outlined)))
         _outlined[doc["photo"]] = {"tokens": seen["tokens"], "size": seen["size"], "map": pages[0]["map"], "what": what,
                                    "title": os.path.splitext(os.path.basename(name))[0], "page": extract._printed_page(pages[0])}

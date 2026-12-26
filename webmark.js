@@ -5,8 +5,13 @@
    reading of it. The listener corrects them: drag a corner, drag across the page to add one, add a second part to an
    article that bends round something, or say that a box goes with a story. Each article is then read on its own,
    inside its boundary only (marks.py); the first can be heard while the others are still being read. "Read the whole
-   page" skips all this and reads the page as before. Several photos sent together (a whole page and its close-ups)
-   are not marked. */
+   page" skips all this and reads the page as before.
+
+   26 Dec 2026: several photos sent together are marked too, one after another on the same screen (the user expected it).
+   Each photo has its small picture at the top; an article can go on from one on an earlier photo; the articles are
+   then read in the order of the photos. A photo that repeats print already seen on an earlier one (a whole page and its
+   close-ups, or overlapping shots) starts without outlines for that print, and "Read as one page" hands all the photos
+   to the older way, which joins them by their words. */
 (() => {
 "use strict";
 const WEB = window.ORATTRRR_WEB, B = window.WEBBOOKS;
@@ -20,16 +25,19 @@ const plural = (n, w) => n + " " + w + (n === 1 ? "" : "s");
 const dlg = document.createElement("dialog");
 dlg.id = "markDialog"; dlg.setAttribute("aria-label", "Mark the articles");
 dlg.innerHTML = `<div class="mk">
-  <header><div><span class="cap kick">Before reading</span><h3>Mark the articles</h3></div>
+  <header><div><span class="cap kick" id="mkKick">Before reading</span><h3>Mark the articles</h3></div>
     <div class="mkzoom"><button type="button" id="mkOut" aria-label="Zoom out">−</button><button type="button" id="mkIn" aria-label="Zoom in">+</button><button type="button" id="mkFit" aria-label="Show the whole page">Fit</button></div>
     <button class="tbtn sq" type="button" id="mkClose" aria-label="Close without reading"><svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></header>
-  <div class="mkstage" id="mkStage"><div class="mkpage" id="mkPage"><img id="mkImg" alt="Your photo of the page" draggable="false"><div id="mkBoxes"></div></div><p id="mkWarn" role="alert"></p></div>
+  <div class="mkphotos" id="mkPhotos" role="group" aria-label="Photos"></div>
+  <div class="mkstage" id="mkStage"><div class="mkpage" id="mkPage"><img id="mkImg" alt="Your photo of the page" draggable="false"><div id="mkBoxes"></div></div><p id="mkWarn" role="alert"></p><p id="mkWait" role="status"></p></div>
+  <div class="mksame" id="mkSame"></div>
   <div class="mksel"><p id="mkHelp" role="status"></p><div id="mkSel"></div></div>
   <footer><div class="mkrow"><button class="btn" type="button" id="mkUndo">Undo</button><button class="btn" type="button" id="mkClear">Clear all</button><button class="btn" type="button" id="mkWhole">Read the whole page</button></div>
     <button class="btn primary" type="button" id="mkGo" autofocus>Read</button></footer></div>`;
 document.body.appendChild(dlg);
 
-let S = null;                                      // what is being marked: { page, arts: [{ title, side, parts }], sel, part, adding, history, done }
+let P = null;                                      // all the photos: { list: [item], k: the one shown, done }
+let S = null;                                      // what is being marked on the photo shown: { page, arts: [{ title, side, parts }], sel, part, adding, history, done }
 const V = { s: 1, x: 0, y: 0, fit: 1, w: 1, h: 1 };          // the photo's place on the screen
 const stage = $("mkStage"), pageEl = $("mkPage"), boxes = $("mkBoxes"), img = $("mkImg");
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -50,7 +58,7 @@ function zoom(k, cx, cy) {
   V.x = cx - (cx - V.x) * s / V.s; V.y = cy - (cy - V.y) * s / V.s; V.s = s; apply();
 }
 $("mkIn").onclick = () => zoom(1.5); $("mkOut").onclick = () => zoom(1 / 1.5); $("mkFit").onclick = fit;
-addEventListener("resize", () => { if (dlg.open) fit(); });
+addEventListener("resize", () => { if (dlg.open && S) fit(); });
 
 // ------------------------------------------------------------------ what the boxes hold
 const inBox = (b, l) => { const w = Math.min(b.x + b.w, l[0] + l[2]) - Math.max(b.x, l[0]), h = Math.min(b.y + b.h, l[1] + l[3]) - Math.max(b.y, l[1]); return w > 0 && h > 0 && w * h >= 0.5 * l[2] * l[3]; };
@@ -97,13 +105,16 @@ function paint() {
     add.type = del.type = "button"; add.title = "For an article that bends round something, or goes on elsewhere on the page";
     add.onclick = () => { S.adding = !S.adding; paint(); };
     del.onclick = removeSel; row.append(add, del);
-    const stories = S.arts.map((x, i) => i).filter((i) => i !== S.sel && !S.arts[i].side);
-    if (stories.length && !S.arts.some((x) => x.side && x.side === a.id)) {
+    const stories = S.arts.map((x, i) => i).filter((i) => i !== S.sel && !S.arts[i].side), before = earlier();
+    const hosts = S.arts.some((x) => x.side && x.side === a.id) ? [] : stories;          // a story with side boxes of its own is not one itself
+    if (hosts.length || before.length) {
       const lab = el("label", "mkside"), pick = document.createElement("select");
       pick.id = "mkSide"; pick.setAttribute("aria-label", "What this box is");
       pick.add(new Option("An article of its own", ""));
-      stories.forEach((i) => pick.add(new Option("A side box of " + label(i), S.arts[i].id)));
-      pick.value = a.side || ""; pick.onchange = () => { remember(); a.side = pick.value || null; paint(); };
+      before.forEach((b) => pick.add(new Option("Goes on from photo " + (b.k + 1) + ": " + (b.a.name || "article " + (b.n + 1)), "on:" + b.a.id)));
+      hosts.forEach((i) => pick.add(new Option("A side box of " + label(i), S.arts[i].id)));
+      pick.value = a.on ? "on:" + a.on : a.side || ""; if (pick.selectedIndex < 0) pick.value = "";
+      pick.onchange = () => { remember(); const v = pick.value; a.on = v.startsWith("on:") ? v.slice(3) : null; a.side = v && !a.on ? v : null; paint(); };
       lab.appendChild(pick); head.appendChild(lab);
     } else head.appendChild(el("span", "", a.name || "No headline in this box"));
     sel.appendChild(row);
@@ -111,8 +122,49 @@ function paint() {
   const n = S.arts.length;
   $("mkHelp").textContent = a ? "" : n ? "Each box is one article, and only what is inside a box is read. Tap a box to change it, drag its corners, or drag across the page to add one. " + ZOOM
       : "Drag across an article to draw a box round it. " + ZOOM;
-  $("mkUndo").disabled = !S.history.length; $("mkClear").disabled = !n; $("mkGo").disabled = !n;
-  $("mkGo").textContent = n ? "Read " + (n === 1 ? "this article" : "these " + n + " articles") : "Mark an article first";
+  $("mkUndo").disabled = !S.history.length; $("mkClear").disabled = !n;
+  foot();
+}
+// ------------------------------------------------------------------ several photos: the small pictures, and what the main button does
+const many = () => !!P && P.list.length > 1;
+function earlier() {                               // the stories on the photos before this one
+  if (!P) return [];
+  return P.list.slice(0, P.k).flatMap((it, k) => (it.S ? it.S.arts.map((a, n) => ({ k, n, a })).filter((x) => !x.a.side && !x.a.on) : []));
+}
+const settled = (it) => it.seen || !!it.error;
+const nextPhoto = () => { const after = P.list.findIndex((it, k) => k > P.k && !settled(it)); return after >= 0 ? after : P.list.findIndex((it) => !settled(it)); };
+function foot() {
+  const go = $("mkGo"), all = P.list.reduce((n, it) => n + (it.S ? it.S.arts.length : 0), 0), nx = many() ? nextPhoto() : -1;
+  if (nx === P.k) { go.disabled = true; go.textContent = "Looking at photo " + (nx + 1) + "…"; }      // the last one, still on its way
+  else if (nx >= 0) { go.disabled = false; go.textContent = "Next: photo " + (nx + 1) + " of " + P.list.length; }
+  else {
+    go.disabled = !all;
+    go.textContent = !all ? "Mark an article first" : "Read " + (all === 1 ? "this article" : many() ? "all " + all + " articles" : "these " + all + " articles");
+  }
+  $("mkWhole").textContent = many() ? "Skip outlines" : "Read the whole page";
+  $("mkWhole").title = many() ? "Read every photo whole, without outlines" : "";
+  $("mkKick").textContent = many() ? "Photo " + (P.k + 1) + " of " + P.list.length : "Before reading";
+  const bar = $("mkPhotos"); bar.classList.toggle("hidden", !many());
+  if (many()) P.list.forEach((it, k) => {
+    let b = bar.children[k];
+    if (!b) { b = el("button", "mkthumb"); b.type = "button"; b.append(document.createElement("i"), el("b")); b.onclick = () => display(k); bar.appendChild(b); }
+    const n = it.S ? it.S.arts.length : 0;
+    b.className = "mkthumb" + (k === P.k ? " on" : "") + (it.error ? " bad" : "") + (it.S ? "" : " wait");
+    if (it.url && !b.dataset.url) { b.dataset.url = it.url; b.firstChild.style.backgroundImage = "url(" + it.url + ")"; }
+    b.lastChild.textContent = it.seen && k !== P.k ? "✓" : String(k + 1);
+    if (k === P.k) b.setAttribute("aria-current", "true"); else b.removeAttribute("aria-current");
+    b.setAttribute("aria-label", "Photo " + (k + 1) + (it.error ? ", could not be read" : !it.S ? ", still being looked at" : ", " + plural(n, "article") + " marked") + (it.seen ? ", seen" : ""));
+  });
+  const it = P.list[P.k], same = $("mkSame"); same.innerHTML = "";
+  if (it.repeats && !it.told) {
+    same.append(el("span", "", "This photo repeats print from photo " + (it.repeats.k + 1) + ", so " + (it.repeats.left.length === 1 ? "one article is" : it.repeats.left.length + " articles are") + " not outlined twice."));
+    const one = el("button", "btn", "Read as one page"), put = el("button", "btn", "Outline here too");
+    one.type = put.type = "button"; one.title = "For a whole page and its close-ups, or overlapping photos: they are joined by their words";
+    one.onclick = () => finish("whole");
+    put.onclick = () => { remember(); S.arts.push(...it.repeats.left); it.told = true; paint(); };
+    const row = el("div", "mkrow"); row.append(one, put); same.appendChild(row);
+  }
+  same.classList.toggle("hidden", !same.childNodes.length);
 }
 function removeSel() {
   const a = S.arts[S.sel]; if (!a) return;
@@ -172,7 +224,7 @@ stage.addEventListener("pointermove", (e) => {
     if (g.kind === "draw") {
       const b = { x: g.q.x, y: g.q.y, w: 0, h: 0 };
       if (S.adding && S.arts[S.sel]) { S.arts[S.sel].parts.push(b); S.part = S.arts[S.sel].parts.length - 1; }
-      else { S.arts.push({ id: "a" + ++ids, title: "", side: null, parts: [b] }); S.sel = S.arts.length - 1; S.part = 0; }
+      else { S.arts.push({ id: "a" + ++ids, title: "", side: null, on: null, parts: [b] }); S.sel = S.arts.length - 1; S.part = 0; }
       paint();
     }
   }
@@ -227,29 +279,92 @@ boxes.addEventListener("keydown", (e) => {
 });
 dlg.addEventListener("keydown", (e) => e.stopPropagation());                        // the page's own keys (Space plays) stay out of it
 
-// ------------------------------------------------------------------ opening it; the answer is a list of articles, "whole" or null
-function finish(v) { if (!S) return; const s = S; S = null; pts.clear(); g = null; if (dlg.open) dlg.close(); if (img.src) URL.revokeObjectURL(img.src); img.removeAttribute("src"); s.done(v); }
+// ------------------------------------------------------------------ opening it
+// The answer: "whole", null (closed), or the photos with what was marked on each: [{ file, page, arts: [{ id, side, on, parts }] }].
+function finish(v) {
+  if (!P) return;
+  const p = P; P = null; S = null; pts.clear(); g = null;
+  if (dlg.open) dlg.close();
+  img.onload = img.onerror = null; img.removeAttribute("src"); $("mkPhotos").innerHTML = "";
+  p.list.forEach((it) => { if (it.url) URL.revokeObjectURL(it.url); });
+  p.done(v);
+}
 $("mkClose").onclick = () => finish(null);
 dlg.addEventListener("cancel", (e) => { e.preventDefault(); finish(null); });
 $("mkWhole").onclick = () => finish("whole");
 $("mkGo").onclick = () => {
-  const empty = S.arts.findIndex((a) => !linesIn(a).length);
-  if (empty >= 0) { S.sel = empty; S.part = 0; paint(); $("mkWarn").textContent = "No print was found inside box " + (empty + 1) + ". Move it, make it larger, or remove it."; return; }
-  const out = [];                                  // each story, then the boxes that go with it
-  S.arts.filter((a) => !a.side).forEach((a) => { out.push(a); out.push(...S.arts.filter((b) => b.side === a.id)); });
-  finish(out.map((a) => ({ side: !!a.side, parts: a.parts })));
-};
-async function mark(page) {
-  const r = await fetch("/api/photo?name=" + encodeURIComponent(page.photo) + "&w=2200");
-  if (!r.ok) throw new Error("The photo could not be shown. Try opening it again.");
-  const url = URL.createObjectURL(await r.blob());
-  return new Promise((done, fail) => {
-    S = { page, arts: page.articles.map((a) => ({ id: "a" + ++ids, title: a.title, side: null, box: a.box, parts: a.parts })), sel: -1, part: 0, adding: false, history: [], done };
-    S.arts.forEach((a, n) => { if (a.box && n) { const host = S.arts.slice(0, n).reverse().find((x) => !x.side); if (host) a.side = host.id; } });
-    img.onerror = () => { const s = S; S = null; if (dlg.open) dlg.close(); if (s) fail(new Error("The photo could not be shown. Try opening it again.")); };
-    img.onload = () => { if (!S) return; V.w = img.naturalWidth; V.h = img.naturalHeight; if (!dlg.open) dlg.showModal(); paint(); requestAnimationFrame(fit); };
-    img.src = url;
+  if (S) {
+    const empty = S.arts.findIndex((a) => !linesIn(a).length);
+    if (empty >= 0) { S.sel = empty; S.part = 0; paint(); $("mkWarn").textContent = "No print was found inside box " + (empty + 1) + ". Move it, make it larger, or remove it."; return; }
+  }
+  const nx = many() ? nextPhoto() : -1;
+  if (nx === P.k) return;
+  if (nx >= 0) return display(nx);
+  const out = P.list.filter((it) => it.S && it.S.arts.length).map((it) => {
+    const list = [];                               // each story, then the boxes that go with it
+    it.S.arts.filter((a) => !a.side).forEach((a) => { list.push(a); list.push(...it.S.arts.filter((b) => b.side === a.id)); });
+    return { file: it.file, page: it.page, arts: list.map((a) => ({ id: a.id, side: a.side || null, on: a.on || null, parts: a.parts })) };
   });
+  finish(out);
+};
+function display(k) {                              // one of the photos on the screen, with its boxes as they were left
+  const it = P.list[k]; P.k = k; pts.clear(); g = null; S = it.S || null;
+  $("mkStage").classList.toggle("empty", !S);
+  $("mkWait").textContent = it.error ? it.error + " It is left out." : S ? "" : "Looking at photo " + (k + 1) + "…";
+  if (!S) { if (it.error) it.seen = true; boxes.innerHTML = ""; $("mkSel").innerHTML = ""; $("mkHelp").textContent = ""; $("mkWarn").textContent = ""; $("mkUndo").disabled = $("mkClear").disabled = true; foot(); return; }
+  it.seen = true; S.adding = false;
+  img.onload = () => { if (!P || P.list[P.k] !== it) return; V.w = img.naturalWidth; V.h = img.naturalHeight; paint(); requestAnimationFrame(() => { if (S) fit(); }); };
+  img.onerror = () => { if (P && P.list[P.k] === it) { it.error = "This photo could not be shown."; it.S = null; display(k); } };
+  img.src = it.url; paint();
+  const b = $("mkPhotos").children[k]; if (b && b.scrollIntoView) b.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+const plain = (t) => String(t || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+const MOST = 20;                                   // photos at a time (the engine keeps the last 24)
+const REPEAT = 0.5;                                // this share of an article's lines already seen on one earlier photo: it is the same article
+function arrive(it, page, url) {                   // a photo has been looked at: its outlines, less what an earlier photo already shows
+  it.page = page; it.url = url;
+  const all = page.articles.map((a) => ({ id: "a" + ++ids, title: a.title, side: null, on: null, box: a.box, parts: a.parts }));
+  it.S = { page, arts: all, sel: -1, part: 0, adding: false, history: [] };
+  all.forEach((a, n) => { if (a.box && n) { const host = all.slice(0, n).reverse().find((x) => !x.side); if (host) a.side = host.id; } });
+  const long = (l) => { const t = plain(l[4]); return t.length >= 12 ? t : ""; };
+  it.prints = new Set(page.lines.map(long).filter(Boolean));
+  const was = S; S = it.S;                         // linesIn looks at S
+  let best = null;
+  P.list.slice(0, P.list.indexOf(it)).forEach((o, k) => {
+    if (!o.prints) return;
+    const left = all.filter((a) => { const ls = linesIn(a).map(long).filter(Boolean); return ls.length > 2 && ls.filter((t) => o.prints.has(t)).length >= REPEAT * ls.length; });
+    if (left.length && (!best || left.length > best.left.length)) best = { k, left };
+  });
+  S = was;
+  if (best) { it.repeats = best; it.S.arts = all.filter((a) => !best.left.includes(a)); it.S.arts.forEach((a) => { if (a.side && best.left.some((x) => x.id === a.side)) a.side = null; }); }
+}
+const unreadable = new WeakSet();                  // files that could not be looked at: left out when the photos are read whole
+const readable = (files) => files.filter((f) => !unreadable.has(f));
+// files are looked at one after another; the screen opens with the first that is ready, and the rest arrive behind it
+async function mark(files, alive) {
+  let done, first = null;
+  const answer = new Promise((res) => { done = res; }), mine = { list: files.map((file) => ({ file, S: null, page: null, url: "", seen: false, error: "" })), k: 0, done };
+  if (P) finish(null);
+  P = mine; ids = 0;
+  for (const [k, it] of mine.list.entries()) {
+    try {
+      const page = await outline(it.file);
+      const r = P === mine && alive() ? await fetch("/api/photo?name=" + encodeURIComponent(page.photo) + "&w=2200") : null;
+      if (P !== mine) return answer;
+      if (!alive()) { finish(null); return answer; }
+      if (!r.ok) throw new Error("The photo could not be shown. Try opening it again.");
+      arrive(it, page, URL.createObjectURL(await r.blob()));
+      if (P !== mine) { URL.revokeObjectURL(it.url); return answer; }
+    } catch (e) {
+      if (P !== mine) return answer;
+      if (/cannot identify image|Could not read this file/i.test(e.message)) e.message = "This file is not a photo that can be opened.";
+      it.error = e.message; unreadable.add(it.file); first = first || e;
+      if (e.code === "no_key" || mine.list.every((x) => x.error)) { P = null; S = null; if (dlg.open) dlg.close(); $("mkPhotos").innerHTML = ""; throw first; }
+    }
+    if (!dlg.open && it.S) { dlg.showModal(); display(k); }
+    else if (dlg.open) { if (mine.k === k) display(k); else foot(); }
+  }
+  return answer;
 }
 
 // ------------------------------------------------------------------ a photo larger than the app keeps: each part cut from the original
@@ -304,28 +419,94 @@ async function begin(file, page, arts, take, end) {
   jobs.set(s.job, j); busy();
   return j;
 }
+// All that was marked, on one photo or several, read and handed on in the order of the photos. An article that goes on
+// from an earlier photo comes straight after it, so it can be joined to its end.
+//   take(out, i, item): out is { doc } or { error }; item is { k: which photo, to: id of the article it continues, id }
+const AT_ONCE = 4;                                 // articles being read at the same time, whatever photo they are on
+let batches = 0;
+function readAll(list, take, end) {
+  const id = "b" + ++batches, order = [], byId = new Map(), got = new Map(), mine = new Set();
+  let next = 0, sent = 0, out = 0, sending = false, dead = false;
+  list.forEach((p, k) => p.arts.forEach((a, n) => byId.set(a.id, { k, n, id: a.id, side: a.side, on: a.on })));
+  const root = (x) => { for (let i = 0; i < 50 && x.on && byId.has(x.on); i++) x = byId.get(x.on); return x; };
+  const all = [...byId.values()];
+  all.forEach((x) => { const r = root(x); x.to = r !== x ? r.id : null; });
+  for (const x of all) {
+    if (x.to || x.side && byId.has(x.side)) continue;
+    const parts = [x].concat(all.filter((y) => y.to === x.id));
+    order.push(...parts, ...parts.flatMap((p) => all.filter((y) => !y.to && y.side === p.id)));
+  }
+  const key = (k, n) => k + ":" + n;
+  const pumpAll = () => {
+    while (!dead && next < order.length && got.has(key(order[next].k, order[next].n))) { const i = next++, x = order[i]; take(got.get(key(x.k, x.n)), i, x); }
+    if (!dead && next >= order.length) { dead = true; end(""); }
+  };
+  const more = async () => {
+    if (sending) return;
+    sending = true;
+    while (!dead && sent < list.length && out < AT_ONCE) {
+      const k = sent++, p = list[k], left = new Set(p.arts.map((a, n) => n)); out += p.arts.length;
+      const fail = (why) => { left.forEach((n) => got.set(key(k, n), { error: why || "This article could not be read." })); out -= left.size; left.clear(); };
+      try {
+        const j = await begin(p.file, p.page, p.arts.map((a) => ({ side: !!a.side, parts: a.parts })), (a, n) => { left.delete(n); out--; got.set(key(k, n), a); pumpAll(); more(); },
+          (why) => { fail(why); pumpAll(); more(); });
+        if (dead) cancel(j.id); else mine.add(j.id);
+      } catch (e) { fail(e.message); pumpAll(); }
+    }
+    sending = false;
+  };
+  const b = { id, n: order.length, cancel: () => { if (dead) return; dead = true; mine.forEach(cancel); }, over: () => dead };
+  more();
+  return b;
+}
 const num = (a) => a || 0;
-function append(d, add) {                          // another article of the same photo, after those that are here
-  const n = d.articles.length, out = Object.assign({}, d);
-  out.articles = d.articles.concat(add.articles); out.paras = d.paras.concat(add.paras.map((p) => Object.assign({}, p, { article: p.article + n })));
+const sameText = (a, b) => plain(a) === plain(b);
+// another article, after those that are here. k: which photo it is on; to: the number of the article it goes on from
+function append(d, add, k, to) {
+  const n = d.articles.length, out = Object.assign({}, d), at = (p, a) => Object.assign({}, p, { article: a, page: k + 1 });
+  out.articles = d.articles.slice();
+  if (to != null && to >= 0) {
+    const t = out.articles[to] = Object.assign({}, d.articles[to]), first = add.articles[0] || {};
+    t.verified = t.verified === true && first.verified === true; t.issues = (t.issues || []).concat(first.issues || []); t.why = [...new Set((t.why || []).concat(first.why || []))];
+    out.paras = d.paras.concat(add.paras.filter((p) => !(p.headline && (p.ocr === false || sameText(p.sentences.join(" "), t.title)))).map((p) => { const q = at(p, to); delete q.headline; return q; }));
+  } else {
+    out.articles = out.articles.concat(add.articles.map((a) => Object.assign({}, a, { page: k + 1 })));
+    out.paras = d.paras.concat(add.paras.map((p) => at(p, p.article + n)));
+  }
   out.notes = d.notes.concat(add.notes.filter((x) => !d.notes.includes(x)));
   out.sensitive = { names: num((d.sensitive || {}).names) + num((add.sensitive || {}).names), numbers: num((d.sensitive || {}).numbers) + num((add.sensitive || {}).numbers) };
   return out;
 }
+// The document knows its photos from the start: page n is photo n ("See photo", corrections and the read-through use this).
+function firstDoc(d, k, list) {
+  if (list.length < 2) return d;
+  const out = Object.assign({}, d, { photos: list.map((p) => p.page.photo), photo: list[0].page.photo, pages: list.map((p, n) => n + 1) });
+  out.articles = d.articles.map((a) => Object.assign({}, a, { page: k + 1 })); out.paras = d.paras.map((p) => Object.assign({}, p, { page: k + 1 }));
+  return out;
+}
 
-// the whole photo at once: for a photo added to an open page (webadd.js). null: closed without reading.
-async function whole(file, how) {
-  const page = await outline(file);
-  if (!how.alive()) return null;
-  how.tell("Mark the articles on your photo.");
-  const arts = await mark(page);
-  if (!arts) return null;
-  if (arts === "whole") { how.tell("Reading the scan… You can go on listening."); return (await sendFile(file, false)).json(); }
+// all of it at once: for photos added to an open page (webadd.js). null: closed without reading; "whole": several photos,
+// to be read as they are.
+async function whole(files, how) {
+  files = Array.isArray(files) ? files : [files];
+  if (files.length > MOST) throw new Error("choose up to " + MOST + " photos at a time.");
+  how.tell(files.length > 1 ? "Mark the articles on your photos." : "Mark the articles on your photo.");
+  const list = await mark(files, how.alive);
+  if (!list || !how.alive()) return null;
+  if (list === "whole") { if (files.length > 1) return "whole"; how.tell("Reading the scan… You can go on listening."); return (await sendFile(files[0], false)).json(); }
   let d = null, failed = "", done = 0;
-  const line = () => how.tell("Reading " + (arts.length > 1 ? Math.min(done + 1, arts.length) + " of " + arts.length + " articles" : "the article") + "… You can go on listening.");
-  line();
-  await new Promise((ok, no) => begin(file, page, arts, (out) => { done++; if (out.error) failed = out.error; else d = d ? append(d, out.doc) : out.doc; if (how.alive()) line(); }, (why) => { failed = why || failed; ok(); })
-    .then((j) => { const t = setInterval(() => { if (!jobs.has(j.id)) clearInterval(t); else if (!how.alive()) { clearInterval(t); cancel(j.id); ok(); } }, 1000); }, no));
+  const at = new Map();                            // article's id -> its number in d
+  await new Promise((ok) => {
+    const n = list.reduce((t, p) => t + p.arts.length, 0), line = () => how.tell("Reading " + (n > 1 ? Math.min(done + 1, n) + " of " + n + " articles" : "the article") + "… You can go on listening.");
+    line();
+    const b = readAll(list, (out, i, x) => {
+      done++;
+      if (out.error) failed = out.error;
+      else { const to = x.to != null && at.has(x.to) ? at.get(x.to) : null; if (to == null) at.set(x.id, d ? d.articles.length : 0); d = d ? append(d, out.doc, x.k, to) : firstDoc(out.doc, x.k, list); }
+      if (how.alive()) line();
+    }, ok);
+    const t = setInterval(() => { if (b.over()) clearInterval(t); else if (!how.alive()) { clearInterval(t); b.cancel(); ok(); } }, 1000);
+  });
   if (!d) throw new Error(failed || "No words could be read inside the boundaries.");
   return d;
 }
@@ -344,13 +525,13 @@ start = function (list) {                          // eslint-disable-line no-glo
   goOn = !SWAP_LAST.one && !headlinesMode && !!(list && list.length) && (!several || of.size > 1) && list.every((i, k) => !k || i > list[k - 1]);
   return out;
 };
-function grow(add) {
+function grow(add, x) {
   const at0 = doc.paras.length, reading = qpos >= 0 && queue.length, last = flat.map((f, i) => i).filter((i) => !isHeld(flat[i])).pop();
-  const toTheEnd = reading && goOn && queue[queue.length - 1] === last, d = append(doc, add);
+  const toTheEnd = reading && goOn && queue[queue.length - 1] === last, to = x && x.to != null && live && live.at.has(x.to) ? live.at.get(x.to) : null, d = append(doc, add, x ? x.k : 0, to);
   d.baseKey = B.key(); d.proofTried = true; d.markWant = live && live.done < live.n ? live.n : 0;
-  window.webSwap({ doc: d, at: at0, count: 0, first: 0 });
+  window.webSwap({ doc: d, at: at0, count: to == null ? 0 : d.paras.length - at0, first: 0 });
   if ($("disc").classList.contains("on") || $("disc").classList.contains("open")) { const l = $("discLang").value; discSync(); $("discLang").value = l; }      // its count of articles
-  if (toTheEnd && queue.length) flat.forEach((f, i) => { if (f.para >= at0 && !isHeld(f)) queue.push(i); });
+  if (toTheEnd && queue.length) flat.forEach((f, i) => { if (f.para >= at0 && !isHeld(f) && !queue.includes(i)) queue.push(i); });
 }
 function banner() {
   if (!live) return;
@@ -373,37 +554,38 @@ function settle(why) {                             // every article is in: the r
   if (playing || qpos >= 0) proofBanner(done + " They are read through for sense once you stop listening.", "done");
   const t = setInterval(() => { if (go()) clearInterval(t); }, 2000);
 }
-async function open(file) {
-  const asked = {}; open.asked = asked;            // another file chosen meanwhile: this one is dropped
-  pendingKind = "photo"; stop(); say("Looking at the page…"); heroBusy("Looking at the page…");
+async function open(files) {
+  files = Array.isArray(files) ? files : [files];
+  if (files.length > MOST) { const t = "Choose up to " + MOST + " photos at a time."; heroFail(t); return say(t, true); }
+  const asked = {}, several = files.length > 1; open.asked = asked;            // other files chosen meanwhile: these are dropped
+  const looking = several ? "Looking at your " + files.length + " photos…" : "Looking at the page…";
+  pendingKind = "photo"; stop(); say(looking); heroBusy(looking);
   try {
-    const page = await outline(file);
+    const list = await mark(files, () => open.asked === asked);
     if (open.asked !== asked) return;
-    heroBusy("Mark the articles on your photo…");
-    const arts = await mark(page);
-    if (open.asked !== asked) return;
-    if (!arts) { heroFail("Nothing was read. Choose the photo again when you are ready."); return; }
-    if (arts === "whole") return loaded(sendFile(file), "photo");
-    const n = arts.length, text = (k) => (n > 1 ? "Reading article " + k + " of " + n + "…" : "Reading the article…");
+    if (!list) { heroFail(several ? "Nothing was read. Choose the photos again when you are ready." : "Nothing was read. Choose the photo again when you are ready."); return; }
+    if (list === "whole") return pageLoad(readable(files));
+    const n = list.reduce((t, p) => t + p.arts.length, 0), text = (k) => (n > 1 ? "Reading article " + k + " of " + n + "…" : "Reading the article…");
     heroBusy(text(1)); say(text(1));
-    if (live) { cancel(live.job); live = null; }
-    const me = { job: "", n, done: 0, failed: [], shown: false };
-    const slow = setTimeout(() => { if (!me.shown && jobs.has(me.job)) { heroBusy("Gemini is busy just now. This can take a few minutes…"); say("Gemini is busy just now. Your articles are still being read; this can take a few minutes."); } }, 45000);
-    const j = await begin(file, page, arts, (out) => {
-      if (me.shown && (live !== me || !doc || doc.markJob !== me.job)) return cancel(me.job);          // another document is open now
+    if (live) { live.batch.cancel(); live = null; }
+    const me = { job: "", batch: null, at: new Map(), n, done: 0, failed: [], shown: false };
+    const slow = setTimeout(() => { if (!me.shown && me.batch && !me.batch.over()) { heroBusy("Gemini is busy just now. This can take a few minutes…"); say("Gemini is busy just now. Your articles are still being read; this can take a few minutes."); } }, 45000);
+    me.batch = readAll(list, (out, i, x) => {
+      if (me.shown && (live !== me || !doc || doc.markJob !== me.job)) return me.batch.cancel();          // another document is open now
       me.done++;
-      if (out.error) { me.failed.push(out.error); if (!me.shown) heroBusy(text(Math.min(me.done + 1, n))); return; }
+      if (out.error) { me.failed.push(out.error); if (!me.shown) heroBusy(text(Math.min(me.done + 1, n))); else if (me.done < n) banner(); return; }
       if (!me.shown) {
-        clearTimeout(slow); out.doc.markJob = opening = me.job; out.doc.proofTried = true; out.doc.markWant = me.done < n ? n : 0;
-        me.shown = true; live = null; pendingKind = "photo"; show(out.doc); live = me;
-      } else grow(out.doc);
+        const d = firstDoc(out.doc, x.k, list);
+        clearTimeout(slow); d.markJob = opening = me.job; d.proofTried = true; d.markWant = me.done < n ? n : 0;
+        me.shown = true; me.at.set(x.id, 0); live = null; pendingKind = "photo"; show(d); live = me;
+      } else { const n0 = doc.articles.length; grow(out.doc, x); if (doc.articles.length > n0) me.at.set(x.id, n0); }
       if (me.done < n) banner();
-    }, (why) => {
-      clearTimeout(slow); if (me.shown) return settle(why);
-      const t = why || me.failed[0] || "No words could be read inside the boundaries."; heroFail(t); say(t, true);
+    }, () => {
+      clearTimeout(slow); if (me.shown) return settle("");
+      const t = me.failed[0] || "No words could be read inside the boundaries."; heroFail(t); say(t, true);
     });
-    me.job = j.id;
-    if (open.asked !== asked) cancel(j.id);
+    me.job = me.batch.id + Date.now().toString(36);
+    if (open.asked !== asked) me.batch.cancel();
   } catch (e) { if (open.asked === asked) { heroFail(e.message); say(e.message, true); } }
 }
 const pageLoad = loadFiles;
@@ -411,7 +593,8 @@ loadFiles = function (files) {                     // eslint-disable-line no-glo
   files = [...(files || [])];
   if (dlg.open) return;                            // a file dropped on the marking screen
   open.asked = null;
-  return files.length === 1 && isPhoto(files[0]) ? open(files[0]) : pageLoad(files);
+  if (!files.length || !files.every(isPhoto)) return pageLoad(files);
+  return open(files.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })));       // a phone names photos by the time they were taken
 };
 $("file").onchange = (e) => { loadFiles(e.target.files); e.target.value = ""; };
 
@@ -419,9 +602,9 @@ $("file").onchange = (e) => { loadFiles(e.target.files); e.target.value = ""; };
 const pageShow = show;
 show = function (d, how) {                         // eslint-disable-line no-global-assign
   if (!(how && how.keep)) {
-    open.asked = null; if (live) { cancel(live.job); live = null; }
+    open.asked = null; if (live) { live.batch.cancel(); live = null; }
     if (d.markJob && d.markJob !== opening) {      // a kept copy, opened again: if it was left before the end, it says so
-      if (d.markWant) { const t = "You marked " + d.markWant + " articles on this photo and left before all were read; " + (d.articles || []).length + " are here. Open the photo again for the others."; if (!d.notes.includes(t)) d.notes = [t].concat(d.notes); }
+      if (d.markWant) { const t = "You marked " + d.markWant + " articles and left before all were read; " + (d.articles || []).length + " are here. Open the photos again for the others."; if (!d.notes.includes(t)) d.notes = [t].concat(d.notes); }
       delete d.markJob; delete d.proofTried;       // and it is read through for sense now, if it never was
     }
     opening = "";
@@ -431,7 +614,7 @@ show = function (d, how) {                         // eslint-disable-line no-glo
   return out;
 };
 const pageReset = resetToStart;
-resetToStart = function () { if (body.classList.contains("loaded") && !revealing && live) { cancel(live.job); live = null; } return pageReset.apply(this, arguments); };      // eslint-disable-line no-global-assign
+resetToStart = function () { if (body.classList.contains("loaded") && !revealing && live) { live.batch.cancel(); live = null; } return pageReset.apply(this, arguments); };      // eslint-disable-line no-global-assign
 $("home").onclick = resetToStart;
 // the listener has said where the articles are: nothing sorts the page again
 const pageTidy = canTidy;
@@ -439,5 +622,5 @@ canTidy = () => !(doc && doc.marked) && pageTidy();                             
 const pageProof = runProofread;
 runProofread = function () { if (live) return say("The other articles are still being read. They are checked together once all are here.", true); return pageProof.apply(this, arguments); };      // eslint-disable-line no-global-assign
 $("proofread").onclick = $("proofreadNow").onclick = () => runProofread();
-window.webMark = { isPhoto, whole, open, state: () => S, view: V };
+window.webMark = { isPhoto, readable, whole, open, state: () => S, photos: () => P, view: V };
 })();

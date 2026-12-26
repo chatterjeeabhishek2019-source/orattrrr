@@ -40,19 +40,24 @@ sc.innerHTML =
   '<input type="checkbox" class="mswitch" id="msOn" role="switch"></label>' +
   '<div class="mvol"><div class="mvhead"><b>Music volume</b><span id="msPct"></span></div>' +
   '<div class="mvline"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 9.5h3l4-3.5v12l-4-3.5h-3z"/></svg>' +
-  '<input type="range" id="msVol" min="0.3" max="1.6" step="0.05" aria-label="Music volume">' +
+  '<input type="range" id="msVol" min="0" max="2" step="0.05" aria-label="Music volume">' +
   '<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 9.5h3l4-3.5v12l-4-3.5h-3zM15 9a4 4 0 0 1 0 6M17.5 6.5a7.5 7.5 0 0 1 0 11"/></svg></div>' +
-  '<p class="soft mvnote">Under the voice, never over it. Change it while listening to hear the difference.</p></div>' +
+  '<p class="soft mvnote" id="msNote"></p></div>' +
   '<button class="ghostcta" type="button" data-close-sheet>Done</button></div>';
 sc.addEventListener("click", (e) => { if (e.target === sc || e.target.hasAttribute("data-close-sheet")) sheetClose("musicSheet"); });
 document.body.appendChild(sc);
 
 const on = $("msOn"), vol = $("msVol"), pct = $("msPct"), why = $("msWhy");
-const pctOf = (g) => Math.round(((g - 0.3) / 1.3) * 100);
 function paintSheet() {
   on.checked = music.on;
-  vol.value = music.gain; pct.textContent = Math.abs(music.gain - 1) < 0.03 ? "Usual level" : Math.round(music.gain * 100) + "% of usual";
-  vol.style.setProperty("--p", pctOf(music.gain) + "%");
+  const s = Number($("musicVol").value);           // 0 silent, 1 the usual level, 2 four times as loud (reader.html, gainAt)
+  vol.value = s; pct.textContent = s <= 0 ? "Silent" : Math.abs(s - 1) < 0.03 ? "Usual level" : Math.round(s * 50) + "%";
+  vol.setAttribute("aria-valuetext", pct.textContent);
+  vol.style.setProperty("--p", s * 50 + "%");
+  const cue = doc && music.cues && cueFor(flat[qpos >= 0 ? queue[qpos] : 0] || {}), heard = !music.el[0].paused && music.level > 0;
+  $("msNote").textContent = !music.on ? "" : heard ? "You hear the change as you move it. The music always stays under the voice."
+    : cue && !cue.music ? "This piece has no music, because of its subject. The level is kept for the next one."
+    : playing ? "The music is resting at this point of the piece. It comes back at this level." : "Nothing is playing now. You will hear this level when the reading goes on.";
   sc.querySelector(".mvol").classList.toggle("dim", !music.on);
   why.textContent = !music.on ? "Off. Music is chosen for each piece, and left out for grave subjects."
     : music.track ? "Playing: " + nameOf(music.track) + ". Chosen for this piece."

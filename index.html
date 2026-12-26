@@ -1005,6 +1005,14 @@ body.picking.arrived { padding-bottom: calc(var(--dockh, 0px) + 90px); }
 .mkbox .nw { left: 0; top: 0; cursor: nwse-resize; } .mkbox .n { left: 50%; top: 0; cursor: ns-resize; } .mkbox .ne { left: 100%; top: 0; cursor: nesw-resize; } .mkbox .e { left: 100%; top: 50%; cursor: ew-resize; }
 .mkbox .se { left: 100%; top: 100%; cursor: nwse-resize; } .mkbox .s { left: 50%; top: 100%; cursor: ns-resize; } .mkbox .sw { left: 0; top: 100%; cursor: nesw-resize; } .mkbox .w { left: 0; top: 50%; cursor: ew-resize; }
 .mkbox.top > b { bottom: auto; top: 0; }
+/* several photos on the marking screen (26 Dec 2026) */
+.mkphotos { display: flex; gap: 8px; overflow-x: auto; flex: none; padding: 2px; scrollbar-width: none; } .mkphotos.hidden, .mksame.hidden { display: none; }
+.mkthumb { position: relative; flex: none; width: 46px; height: 54px; padding: 0; border: var(--hair) solid var(--line2); background: var(--bg-2); cursor: pointer; }
+.mkthumb i { position: absolute; inset: 0; background: center / cover no-repeat; opacity: .55; } .mkthumb.on i { opacity: 1; }
+.mkthumb.on { box-shadow: 0 0 0 2px var(--ink); } .mkthumb b { position: absolute; right: 0; bottom: 0; min-width: 22px; height: 22px; display: grid; place-items: center; background: var(--surface); color: var(--ink); font: 600 14px/1 var(--ui); }
+.mkthumb.on b { background: var(--ink); color: var(--solid-ink); } .mkthumb.bad b { background: var(--bad); color: #fff; } .mkthumb.wait i { animation: mkwait 1.2s ease-in-out infinite alternate; background: var(--line2); } @keyframes mkwait { to { opacity: .15; } }
+#mkWait { position: absolute; inset: 0; margin: 0; padding: 24px; display: grid; place-items: center; text-align: center; font: 400 18px/1.4 var(--read); color: var(--soft); background: var(--bg-2); } #mkWait:empty { display: none; }
+.mksame { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; justify-content: space-between; flex: none; font: 400 15px/1.35 var(--ui); color: var(--soft); }
 .mkzoom { display: flex; gap: 6px; margin-left: auto; }
 .mkzoom button { width: 46px; height: 46px; border: var(--hair) solid var(--line2); background: var(--surface); color: var(--ink); font: 400 22px/1 var(--ui); cursor: pointer; } #mkFit { font-size: 14px; }
 .mkrow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; } .mk .btn { margin: 0; min-height: 46px; } .mk .btn.on { background: var(--ink); color: var(--solid-ink); } .mk .btn:disabled { opacity: .45; }
@@ -1070,7 +1078,7 @@ h1.big { font-variation-settings: "opsz" var(--ol); }
       <form class="paste" id="pasteForm"><textarea id="pasteIn" rows="1" aria-label="Paste one or more links, or text" placeholder="Paste a link, or any text"></textarea><button type="submit" aria-label="Read it"><svg class="i" viewBox="0 0 24 24"><path d="M4 12h15M14 7l5 5-5 5"/></svg></button></form>
       <div class="done" role="status"><span class="spin"></span><span id="busyText">Opening…</span></div>
     </div>
-    <p class="photohint" data-rv style="--d:.8s">A newspaper page? Send one photo of it and mark the articles you want. For very small print, send close-ups of its columns along with it.</p>
+    <p class="photohint" data-rv style="--d:.8s">A newspaper page? Send a photo of it, or several pages together, and mark the articles you want. For very small print, add close-ups of its columns.</p>
     <p class="heromsg" id="heroMsg" role="alert"></p>
     <section class="recent hidden" id="recent" aria-label="Continue listening" data-rv style="--d:.9s">
       <div class="rh"><span>Continue listening</span><button type="button" id="forgetRecent">Forget these</button></div>
@@ -1257,7 +1265,7 @@ h1.big { font-variation-settings: "opsz" var(--ol); }
       <div class="seg" role="group" aria-label="Voice"><button id="gFemale">Female</button><button id="gMale">Male</button></div>
       <label class="speed">Speed <b id="rateLabel">1.00×</b> <input id="rate" type="range" min="0.6" max="1.6" step="0.05" value="1" aria-label="Speed"></label>
       <label class="speed" id="musicWrap" title="Music chosen for the piece, like a documentary: up under the headline, low under the voice, left out for grave subjects"><input type="checkbox" id="musicToggle"> Music
-        <input id="musicVol" type="range" min="0.3" max="1.6" step="0.1" value="1" aria-label="Music volume"></label>
+        <input id="musicVol" type="range" min="0" max="2" step="0.05" value="1" aria-label="Music volume"></label>
     </div>
     <button class="round" id="askBtn" title="Give a command (Space)" aria-label="Give a command"><svg class="i" viewBox="0 0 24 24"><path d="M12 3.5a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0v-5a3 3 0 0 0-3-3zM5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v2.5"/></svg></button>
     <button class="round" id="npOpenBtn" title="Now playing" aria-label="Open Now playing"><svg class="i" viewBox="0 0 24 24"><path d="M6 14.5l6-6 6 6"/></svg></button>
@@ -2311,7 +2319,7 @@ function show(d, how) {
   webCloud(); progress();
   fetch("/api/warm").catch(() => {});
   npReset(); if (!how.keep) closeSrc();
-  if (!how.keep) { const first = !body.classList.contains("loaded"); reveal(); setTimeout(openDisc, reduceMotion ? 50 : first ? 2300 : 1250); }
+  if (!how.keep) { const first = !body.classList.contains("loaded"); reveal(); const asked = doc; setTimeout(() => { if (doc === asked && !(playing && qpos >= 0)) openDisc(); }, reduceMotion ? 50 : first ? 2300 : 1250);   /* not over a reading already begun */ }
 }
 function webCloud() { const r = document.querySelector("input[name=privacy][value=cloud]"); r.checked = true; r.onchange(); }
 function minutes(chars, about) {
@@ -2840,7 +2848,7 @@ async function runProofread() {
       if (failures.length === todo.length) throw new Error(failures[0]);
       result = await joinDocs(parts);
       photos = parts.map((x) => x.photo || "");
-    } else { result = await proofreadOne(doc, ""); photos = [doc.photo]; }
+    } else { result = await proofreadOne(doc, ""); photos = (doc.photos && doc.photos.length ? doc.photos : [doc.photo]).slice(); }
     try {
       const kept = { parts: result.parts, photo: result.photo, proofread: result.proofread };
       result = Object.assign(await senseCheck(Object.assign({}, result, { parts: undefined }), photos), kept);
@@ -3086,54 +3094,75 @@ const BED_GAIN = { rest: 0, low: 0.8, mid: 1, high: 1.4 }, BED_PACE = { rest: 1,
 const bedOf = (unit) => { const c = music.cues && cueFor(unit); return (c && c.scene && c.scene[String(unit.para)]) || "mid"; };
 const paceFor = (unit) => (music.on && music.cues ? BED_PACE[bedOf(unit)] : 1);
 const INTRO_MS = 4500;
-const music = { on: false, gain: 1, cues: null, tracks: {}, key: null, loading: null, el: [new Audio(), new Audio()], cur: 0, track: null, level: 0 };
-music.el.forEach((a, i) => { a.volume = 0; a.preload = "auto"; a.ontimeupdate = () => loopTrack(a, i); });
+// 26 Dec 2026: one player for the music, never two. There used to be a pair, so that a tune could be cross-faded into
+// itself; on a locked phone, where timed steps come once a second, a 1.5-second fade took half a minute and the same
+// tune was heard twice over itself. With one player that cannot happen: a tune on its way out is gone before the next
+// begins, and at its end (every track fades out by itself) it simply starts again.
+const music = { on: false, gain: 1, cues: null, tracks: {}, key: null, loading: null, el: [new Audio()], cur: 0, track: null, level: 0,
+  now: 0, timer: 0, outro: 0, pending: false, stopping: false, heard: null };       // now: the level this moment, before the volume slider; heard: the tune in the player
+const MUSIC_TOP = 0.7;                                    // against the voice: however far the slider goes, the music stays under it
+const trackUrl = (id) => "music/" + id + ".mp3";
+// The slider's middle is the usual level; to the left it goes down to silence, to the right up to four times as loud.
+const gainAt = (s) => (s <= 0 ? 0 : s <= 1 ? Math.pow(s, 1.6) : Math.pow(4, s - 1));
+const sliderAt = (g) => (g <= 0 ? 0 : g <= 1 ? Math.pow(g, 1 / 1.6) : Math.min(2, 1 + Math.log(g) / Math.log(4)));
+music.el[0].volume = 0; music.el[0].preload = "auto";
 try {
   music.on = localStorage.getItem("oratrr.music") === "1";
-  music.gain = parseFloat(localStorage.getItem("oratrr.musicGain")) || 1;
+  const g = parseFloat(localStorage.getItem("oratrr.musicGain")); music.gain = g >= 0 ? Math.min(4, g) : 1;
 } catch (e) {}
-$("musicToggle").checked = music.on; $("musicVol").value = music.gain;
+$("musicToggle").checked = music.on; $("musicVol").value = sliderAt(music.gain);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const underVoice = (level) => Math.min(level * music.gain, MUSIC_TOP);
 function volFor(level) {
-  const t = music.tracks[music.track], rms = t ? t.rms : 0.2;
-  return Math.min(1, Math.max(0, level * music.gain * VOICE_RMS / rms));
+  const t = music.tracks[music.heard], rms = t ? t.rms : 0.2;
+  return Math.min(1, Math.max(0, underVoice(level) * VOICE_RMS / rms));
 }
-function fade(a, to, secs, done) {
-  clearInterval(a._t);
-  const from = a.volume, n = Math.max(1, Math.round(secs * 20)); let i = 0;
-  a._t = setInterval(() => {
-    i += 1; a.volume = Math.min(1, Math.max(0, from + (to - from) * i / n));
-    if (i >= n) { clearInterval(a._t); if (done) done(); }
-  }, 50);
+// A fade follows the clock, not a count of steps: it takes as long as it should even when the steps come late.
+function glide(to, secs, done) {
+  clearInterval(music.timer); clearTimeout(music.outro);
+  const from = music.now, t0 = performance.now(), ms = Math.max(1, secs * 1000);
+  const step = () => {
+    const k = Math.min(1, (performance.now() - t0) / ms);
+    music.now = from + (to - from) * k; music.el[0].volume = volFor(music.now);
+    if (k >= 1) { clearInterval(music.timer); if (done) done(); }
+  };
+  music.timer = setInterval(step, 50);
 }
-function setLevel(level, secs) { music.level = level; const a = music.el[music.cur]; if (!a.paused) fade(a, volFor(level), secs); }
+function setLevel(level, secs) { music.level = level; if (!music.pending && !music.el[0].paused) glide(level, secs); }
 function startTrack(id, level, secs) {
-  const now = music.el[music.cur];
-  if (music.track === id && !now.paused) return setLevel(level, secs);
-  const next = music.el[1 - music.cur];
-  clearInterval(next._t); next.src = "music/" + id + ".mp3"; next.currentTime = 0; next.volume = 0; next.play().catch(() => {});
-  if (!now.paused) fade(now, 0, secs, () => now.pause());
-  music.cur = 1 - music.cur; music.track = id; music.level = level;
-  fade(next, volFor(level), secs);
+  const a = music.el[0], same = music.track === id && !a.paused;
+  music.level = level; music.track = id; music.stopping = false;
+  if (music.pending) return;                              // the tune before is still going out: this one follows it
+  if (same) return glide(level, secs);
+  const begin = () => {
+    music.pending = false; music.now = 0; a.volume = 0; music.heard = music.track;
+    const url = trackUrl(music.track);
+    if (a.getAttribute("src") !== url) a.src = url; else a.currentTime = 0;
+    a.play().catch(() => {}); glide(music.level, secs);
+  };
+  if (a.paused || music.now < 0.004) return begin();
+  music.pending = true; glide(0, 0.8, begin);
 }
-// A track is shorter than a long article, so near its end it is cross-faded into itself.
-function loopTrack(a, i) {
-  if (i !== music.cur || a.paused || !a.duration || a._looping || a.duration - a.currentTime > 5) return;
-  a._looping = true;
-  const b = music.el[1 - i]; clearInterval(b._t); b.currentTime = 0; b.volume = 0; b.play().catch(() => {});
-  if (!b.src || !b.src.endsWith("music/" + music.track + ".mp3")) b.src = "music/" + music.track + ".mp3";
-  fade(b, volFor(music.level), 4); fade(a, 0, 4, () => { a.pause(); a._looping = false; });
-  music.cur = 1 - i;
-}
+music.el[0].onended = () => {                             // a track is shorter than a long article: from the top again
+  if (!music.track || music.stopping || music.pending) return;
+  const a = music.el[0]; music.now = 0; a.volume = 0; a.currentTime = 0;
+  a.play().catch(() => {}); glide(music.level, 2);
+};
 function loadCues(force) {
   if (!doc || !(music.on || force)) return Promise.resolve();
   const brain = privacy === "cloud" && $("brainToggle").checked, key = doc.title + "|" + privacy + "|" + brain;
   if (music.key === key && (music.cues || music.loading)) return music.loading || Promise.resolve();
   music.key = key; music.cues = null;
   music.loading = post("/api/score", { privacy, brain, paras: doc.paras.map((p) => ({ text: p.sentences.join(" "), article: p.article != null ? p.article : null, headline: !!p.headline })) })
-    .then((r) => r.json()).then((r) => { music.cues = r.cues; music.tracks = Object.fromEntries((r.tracks || []).map((t) => [t.id, t])); music.source = r.source; })
+    .then((r) => r.json()).then((r) => { music.cues = r.cues; music.tracks = Object.fromEntries((r.tracks || []).map((t) => [t.id, t])); music.source = r.source; keepTune(); })
     .catch(() => { music.cues = null; }).then(() => { music.loading = null; });
   return music.loading;
+}
+// The page can be scored again while it is read (another article joined it, a word was mended): the article being heard
+// keeps the tune it has.
+function keepTune() {
+  const u = qpos >= 0 && flat[queue[qpos]], c = u && music.track && !music.el[0].paused && cueFor(u);
+  if (c && c.music && music.tracks[music.track]) c.track = music.track;
 }
 function cueFor(unit) { return music.cues && music.cues[unit.article != null ? String(unit.article) : "all"]; }
 // Before the voice starts a sentence: the opening, when this is an article's headline.
@@ -3155,7 +3184,7 @@ function musicAfter(unit) {
   const bed = bedOf(unit);
   let level = LEVEL.bed * BED_GAIN[bed];
   if (level && cue.hush.includes(unit.para)) level = Math.min(level, LEVEL.hush);
-  if (music.track !== cue.track || music.el[music.cur].paused) startTrack(cue.track, level, 2.5);
+  if (music.track !== cue.track || music.el[0].paused) startTrack(cue.track, level, 2.5);
   else if (Math.abs(level - music.level) > 1e-6) setLevel(level, bed !== music.bed ? SCENE_FADE : 1.8);
   music.bed = bed;
 }
@@ -3164,18 +3193,24 @@ function musicGap(here, there) { return 0; }
 function musicOutro(unit) {
   if (!music.on || !unit) return;
   const cue = cueFor(unit);
-  if (cue && cue.music && cue.outro === "swell" && !music.el[music.cur].paused) {
+  if (cue && cue.music && cue.outro === "swell" && !music.el[0].paused) {
     setLevel(LEVEL.up, 1.5);
-    setTimeout(() => musicStop(true, 3.5), 3500);
+    music.outro = setTimeout(() => musicStop(true, 3.5), 3500);
   } else musicStop(true, 2.5);
 }
 function musicStop(forget, secs) {
-  music.el.forEach((a) => { if (!a.paused) fade(a, 0, secs, () => a.pause()); });
-  if (forget) music.track = null;
+  if (forget || music.pending) music.track = null;
+  music.pending = false; music.stopping = true;
+  const a = music.el[0];
+  if (a.paused) { clearInterval(music.timer); clearTimeout(music.outro); music.now = 0; } else glide(0, secs, () => a.pause());
 }
+function musicCut() { clearInterval(music.timer); clearTimeout(music.outro); music.now = 0; music.el[0].volume = 0; music.el[0].pause(); }      // at once, no fade
 function musicResume() {
-  const a = music.el[music.cur];
-  if (music.on && music.track && a.paused) { a.play().catch(() => {}); fade(a, volFor(music.level), 1.2); }
+  const a = music.el[0];
+  if (!music.on || !music.track) return;
+  music.stopping = false;
+  if (a.paused) a.play().catch(() => {});
+  glide(music.level, 1.2);
 }
 $("musicToggle").onchange = () => {
   music.on = $("musicToggle").checked;
@@ -3184,10 +3219,10 @@ $("musicToggle").onchange = () => {
   if (playing && qpos >= 0) musicAfter(flat[queue[qpos]]);
   else say("Music is on. It is used only where it suits the piece, and not at all for grave subjects.");
 };
-$("musicVol").oninput = () => {
-  music.gain = parseFloat($("musicVol").value);
+$("musicVol").oninput = () => {                          // heard at once, in the middle of a fade too; never starts the music
+  music.gain = gainAt(parseFloat($("musicVol").value));
   try { localStorage.setItem("oratrr.musicGain", String(music.gain)); } catch (e) {}
-  const a = music.el[music.cur]; if (!a.paused) { clearInterval(a._t); a.volume = volFor(music.level); }
+  music.el[0].volume = volFor(music.now);
 };
 
 // ---------------------------------------------------------------- the signature: solo piano and "Orator." around each article
@@ -3465,7 +3500,7 @@ function svShowPage(k, focus) {
       if (b && b.w * b.h < 0.6) setTimeout(() => svFitBox(b, 0.04, true), reduceMotion ? 0 : 350);
     }
   };
-  img.onerror = () => { msg.className = "svmsg on"; msg.textContent = "The photo is no longer kept in this browser. Photos stay until you press “Forget these”, and only the last twelve are kept."; };
+  img.onerror = () => { msg.className = "svmsg on"; msg.textContent = "The photo is no longer kept in this browser. Photos stay until you press “Forget these”, and only the last twenty-four are kept."; };
   const want = SV.want = (SV.want || 0) + 1;
   fetch("/api/photo?name=" + encodeURIComponent(sp.photo) + "&w=" + (innerWidth <= 720 ? 2200 : 3000))
     .then((r) => { if (!r.ok) throw 0; return r.blob(); })
