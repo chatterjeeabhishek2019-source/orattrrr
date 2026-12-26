@@ -1004,7 +1004,7 @@ body.picking.arrived { padding-bottom: calc(var(--dockh, 0px) + 90px); }
 .mkbox .h { position: absolute; width: 16px; height: 16px; margin: -8px; box-sizing: border-box; background: #fff; border: 2.5px solid var(--hue); border-radius: 50%; }
 .mkbox .nw { left: 0; top: 0; cursor: nwse-resize; } .mkbox .n { left: 50%; top: 0; cursor: ns-resize; } .mkbox .ne { left: 100%; top: 0; cursor: nesw-resize; } .mkbox .e { left: 100%; top: 50%; cursor: ew-resize; }
 .mkbox .se { left: 100%; top: 100%; cursor: nwse-resize; } .mkbox .s { left: 50%; top: 100%; cursor: ns-resize; } .mkbox .sw { left: 0; top: 100%; cursor: nesw-resize; } .mkbox .w { left: 0; top: 50%; cursor: ew-resize; }
-.mkbox.top > b { bottom: auto; top: 0; }
+.mkbox.inside > b { bottom: auto; top: 0; }
 /* several photos on the marking screen (26 Dec 2026) */
 .mkphotos { display: flex; gap: 8px; overflow-x: auto; flex: none; padding: 2px; scrollbar-width: none; } .mkphotos.hidden, .mksame.hidden { display: none; }
 .mkthumb { position: relative; flex: none; width: 46px; height: 54px; padding: 0; border: var(--hair) solid var(--line2); background: var(--bg-2); cursor: pointer; }
@@ -4025,6 +4025,7 @@ refreshState(true);
 <script src="webawake.js"></script>
 <script src="webease.js"></script>
 <script src="webpick.js"></script>
+<script src="webjoin.js"></script>
 <script src="webadd.js"></script>
 <script src="webmark.js"></script>
 <script src="webtone.js"></script>

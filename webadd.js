@@ -42,7 +42,9 @@ function inArticles(d) {                           // a text without articles be
 }
 // to: null (new articles), "all" (continues a text without articles), or the number of the article it continues.
 // piece: which of the articles found on the scan continues it (null: all of it); the others become new articles.
-function combine(d, add, to, piece) {
+// to may also be a list, [[piece, article], …]: several stories of the page go on in the scan. apart(n): the last paragraph
+// of article n is being read aloud.
+function combine(d, add, to, piece, apart) {
   const parts = partsOf(d), off = span(parts), got = partsOf(add);
   const paged = (p) => { const q = Object.assign({}, p, { page: (p.page || 1) + off }); delete q.pdfPage; return q; };
   const out = Object.assign({}, d, { parts: parts.concat(got), added: (d.added || 0) + 1, baseKey: B.key(), proofread: true, proofTried: true });
@@ -59,17 +61,28 @@ function combine(d, add, to, piece) {
     return { doc: out, at: d.paras.length, count: 0, first: 0 };
   }
   const base = inArticles(d), more = inArticles(add), first = base.shift;
-  const moves = to == null ? [] : more.articles.map((a, n) => n).filter((n) => piece == null || n === piece);
+  const several = Array.isArray(to) ? to : null, J = window.webJoin;
+  const moves = several ? several.map((x) => x[0]) : to == null ? [] : more.articles.map((a, n) => n).filter((n) => piece == null || n === piece);
   out.articles = base.articles; out.paras = base.paras;
   if (out.links) while (out.links.length < out.articles.length) out.links.push("");
   let at = base.paras.length, count = 0;
-  if (moves.length) {
-    const t = out.articles[to], into = more.paras.filter((p) => moves.includes(p.article) || (p.article == null && piece == null))
+  const places = {};                               // several: where each paragraph went, and the new ones of each article
+  if (several) {
+    out.paras = base.paras.map((p, i) => Object.assign({}, p, { was: i }));
+    several.forEach(([m, n]) => {
+      const t = out.articles[n], own = more.articles[m], stay = !!(apart && apart(n));
+      Object.assign(t, weaker(trust({ articles: out.articles, paras: base.paras, verified: t.verified }, n), trust({ articles: more.articles, paras: more.paras }, m)));
+      const rest = J.rest(more.paras.filter((p) => p.article === m), t.title, own.title).map((p) => Object.assign(paged(p), { article: n }));
+      out.paras = J.join(stay ? out.paras : J.open(out.paras, n), n, rest, stay).paras;
+    });
+    out.paras = J.mend(out.paras);
+  } else if (moves.length) {
+    const t = out.articles[to], mine = more.paras.filter((p) => moves.includes(p.article) || (p.article == null && piece == null))
       .filter((p) => !(p.headline && (p.ocr === false || same(p.sentences.join(" "), t.title))))         // its headline, once
       .map((p) => { const q = Object.assign(paged(p), { article: to }); delete q.headline; return q; });
     Object.assign(t, [trust({ articles: out.articles, paras: base.paras, verified: t.verified }, to)].concat(moves.map((n) => trust({ articles: more.articles, paras: more.paras }, n))).reduce(weaker));
-    at = base.paras.reduce((n, p, i) => (p.article === to ? i + 1 : n), 0); count = into.length;
-    out.paras = base.paras.slice(0, at).concat(into, base.paras.slice(at));
+    at = base.paras.reduce((n, p, i) => (p.article === to ? i + 1 : n), 0); count = mine.length;
+    out.paras = base.paras.slice(0, at).concat(mine, base.paras.slice(at));
   }
   const num = new Map();
   more.articles.forEach((a, n) => {
@@ -85,7 +98,18 @@ function combine(d, add, to, piece) {
     out.paras.push(Object.assign(paged(p), { article: cur }));
   });
   if (/^\d+ web pages$/.test(out.title) || d.added && /^\d+ articles$/.test(out.title)) out.title = out.articles.length + " articles";
-  return { doc: out, at, count, first };
+  if (several) {
+    const to1 = new Map(), fresh = new Map();      // old number -> new; article -> its new paragraphs
+    out.paras = out.paras.map((p, i) => {
+      const q = Object.assign({}, p), old = p.was; delete q.was;
+      if (old != null && !to1.has(old)) to1.set(old, i);
+      else if (several.some((x) => x[1] === p.article)) fresh.set(p.article, (fresh.get(p.article) || []).concat(i));
+      return q;
+    });
+    places.map = (i) => (to1.has(i + first) ? to1.get(i + first) : -1); places.fresh = fresh;
+    at = Math.min(...[...fresh.values()].flat(), out.paras.length);
+  }
+  return Object.assign({ doc: out, at, count, first }, places);
 }
 
 // ------------------------------------------------------------------ drawing it without losing the place or the reading
@@ -99,6 +123,7 @@ function swap(r) {                                 // r: { doc, at, count, first
   const seen = top ? { pi: mapPi(+top.querySelector(".box").dataset.para), y: top.getBoundingClientRect().top } : null, y = scrollY;
   const card = !!$("resumeBox");                   // "You stopped at…" belongs to opening a document, not to this
   if (!r.map) B.shift(r.first, r.at, r.count);
+  else if (r.fresh) { B.remap(r.map); try { clipLen.clear(); } catch (e) {} }
   show(r.doc, { keep: true });
   if (was) { const c = document.querySelector("input[name=privacy][value=" + was + "]"); if (c) { c.checked = true; c.dispatchEvent(new Event("change")); } }
   if (!card && $("resumeBox")) $("resumeBox").remove();
@@ -115,6 +140,10 @@ function swap(r) {                                 // r: { doc, at, count, first
   }
   queue = rd.units.map(([pi, k]) => start2.get(mapPi(pi)) + k).filter((i) => flat[i]);
   if (queue.length !== rd.units.length) { queue = []; return; }
+  if (r.fresh && !rd.heads) r.fresh.forEach((paras, n) => {                    // stories being read that go on now
+    const k = queue.reduce((m, i, at) => (flat[i].article === n ? at : m), -1);
+    if (k >= rd.pos) queue.splice(k + 1, 0, ...flat.map((f, i) => (paras.includes(f.para) && !isHeld(f) ? i : -1)).filter((i) => i >= 0));
+  });
   if (r.count && !rd.heads) {                      // the article it continues is still to be read to its end: go on into the new part
     const k = queue.reduce((n, i, at) => (flat[i].para === r.at - 1 ? at : n), -1);
     if (k >= rd.pos) queue.splice(k + 1, 0, ...flat.map((f, i) => (f.para >= r.at && f.para < r.at + r.count && !isHeld(f) ? i : -1)).filter((i) => i >= 0));
@@ -195,6 +224,17 @@ function menuOf(intro) {
   return (label, note, fn) => { const b = el("button"); b.type = "button"; b.append(label); if (note) b.appendChild(el("small", "", note)); b.onclick = fn; m.appendChild(b); };
 }
 const reading = () => qpos >= 0 && queue.length > 0;
+// the articles of the scan that go on from one on this page: [[its number in the scan, its number here], …] (webjoin.js)
+function goesOn(add) {
+  if (!arts(doc).length || !arts(add).length || doc.source === "web") return [];
+  const of = (d, k) => arts(d).map((a, n) => {
+    if (a.box) return null;
+    const mine = d.paras.filter((p) => p.article === n), head = mine.find((p) => p.headline), named = !(head && head.ocr === false && /…$/.test(a.title || ""));
+    const lines = mine.filter((p) => !p.headline).flatMap((p) => p.sentences.concat(p.tail ? [p.tail.text] : []));
+    return { k, id: k + ":" + n, n, s: window.webJoin.signs(named ? clean(a.title) : "", lines.map((t, i) => [0, i, 1, 1, t])) };
+  }).filter(Boolean);
+  return window.webJoin.links(of(doc, 0).concat(of(add, 1))).filter((l) => l.from[0] === "0").map((l) => [+l.to.slice(2), +l.from.slice(2)]);
+}
 function askWhere(j) {
   if (!alive(j)) return;
   const found = arts(j.add), go = (to, piece) => { sheetClose("addSheet"); settle(j, to, piece); };
@@ -204,6 +244,13 @@ function askWhere(j) {
   sheet.querySelector(".kick").textContent = own ? "Open it on its own" : "Add to this page, or open it on its own";
   const add = menuOf(j.add.book ? "“" + clean(j.add.title) + "” is a whole book: it opens on its own, and its chapters are chosen then." :
     found.length > 1 ? found.length + " articles were found on it: " + found.map((a) => "“" + clean(a.title) + "”").join(", ") + "." : "It begins: “" + (found.length && !found[0].continued ? clean(found[0].title) + ". " : "") + words + "…”");
+  const links = own ? [] : goesOn(j.add), told = (n) => "“" + clean(arts(doc)[n].title) + "”";
+  if (links.length) {
+    const left = found.length - links.length;
+    sheet.querySelector(".savewhat").prepend("It goes on with " + links.map((x) => told(x[1])).join(", ").replace(/, (?=“[^“]*$)/, " and ") + " from this page. ");
+    add(links.length === 1 ? (left ? "Join that article to its beginning here" : "Join it to its beginning here") : "Join those " + links.length + " to their beginnings here",
+      left > 1 ? "the other " + left + " are added as new articles" : left ? "the other is added as a new article" : "", () => go(links));
+  }
   if (reading()) add("Open it on its own when this reading ends", "the reading goes on till then", () => { sheetClose("addSheet"); later(j); });
   add("Open it on its own now", reading() ? "this reading stops" : "", () => { sheetClose("addSheet"); job = null; tell(""); topBtn.disabled = endBtn.disabled = false; openOwn(j.add, j.kind, false); });
   if (own) { add("Don’t open it", "", () => { sheetClose("addSheet"); drop("Not opened."); }); sheetOpen("addSheet"); return; }
@@ -285,6 +332,7 @@ async function check(j) {                          // as runProofread does for a
 async function settle(j, to, piece) {
   if (!alive(j)) return;
   // kept by its words, not its number: the list may be changed while the scan is checked
+  if (Array.isArray(to)) { j.joins = to.map(([m, n]) => ({ m, own: clean(arts(j.add)[m].title), id: TR.ids()[n], title: clean(arts(doc)[n].title) })); to = null; }
   j.to = to == null || to === "all" ? to : TR.ids()[to]; j.title = typeof to === "number" ? clean(arts(doc)[to].title) : ""; j.piece = piece == null ? null : piece;
   const photo = j.add.photo || (j.add.parts || []).some((p) => p.photo);
   if (photo && window.webGem && $("proofreadAuto").checked) {
@@ -306,10 +354,16 @@ async function place(j) {
   if (to != null && typeof to === "string" && to !== "all") { const n = TR.ids().indexOf(to); to = n >= 0 ? n : arts(doc).findIndex((a) => same(a.title, j.title)); if (to < 0) to = null; }
   // the corrections may have changed how many articles were found
   const n0 = arts(doc).length || 1, piece = j.piece != null && j.piece < arts(j.add).length ? j.piece : null;
-  const r = combine(doc, j.add, to, piece);
+  const joins = (j.joins || []).map((x) => {       // found again by their names: the lists may have changed while the scan was checked
+    const m = arts(j.add).findIndex((a) => same(a.title, x.own)), n = TR.ids().indexOf(x.id);
+    return [m >= 0 ? m : x.m < arts(j.add).length ? x.m : -1, n >= 0 ? n : arts(doc).findIndex((a) => same(a.title, x.title))];
+  }).filter((x, i, l) => x[0] >= 0 && x[1] >= 0 && l.findIndex((y) => y[0] === x[0] || y[1] === x[1]) === i);
+  if (joins.length) to = joins;
+  const r = combine(doc, j.add, to, piece, (n) => reading() && queue.some((i) => flat[i].para === window.webJoin.lastOf(doc.paras, n)));
   swap(r);
-  const now = arts(doc), fresh = now.length - n0, heldNew = Object.keys(held).some((k) => k === "all" ? to === "all" : +k >= n0 || +k === to);
+  const now = arts(doc), fresh = now.length - n0, heldNew = Object.keys(held).some((k) => k === "all" ? to === "all" : +k >= n0 || +k === to || joins.some((x) => x[1] === +k));
   const done = (to == null ? (fresh > 1 ? "Added as " + fresh + " new articles" : "Added as article " + now.length + (now.length ? ": “" + clean(now[now.length - 1].title) + "”" : "")) :
+    joins.length ? (joins.length === 1 ? "Joined to “" + clean(now[joins[0][1]].title) + "”" : joins.length + " articles joined to their beginnings") + (fresh > 0 ? ", and " + fresh + " new " + unit(fresh) + " added" : "") :
     to === "all" ? "Added to the end of this text" : "Added to the end of “" + clean(now[to].title) + "”" + (fresh > 0 ? ", and " + fresh + " new " + unit(fresh) : "")) + "." + (j.note || "")
     + (heldNew ? " Part of it is held back until it is mended: see the notice." : "");
   drop(done);

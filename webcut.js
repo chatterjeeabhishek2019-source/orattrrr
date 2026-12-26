@@ -115,7 +115,8 @@ function back(entries) {
 // The rest of a deleted article, read from another photo, arrives after it was deleted: it waits with it.
 function late(id, add, page) {
   const e = doc && (doc.bin || []).find((x) => x.mid === id); if (!e) return;
-  e.paras = e.paras.concat(add.paras.filter((p) => !p.headline).map((p) => Object.assign({}, p, { article: 0, page })));
+  const J = window.webJoin, first = (add.articles || [])[0] || {};
+  e.paras = J.join(e.paras.map((p) => Object.assign({}, p, { article: 0 })), 0, J.rest(add.paras, e.a.title, first.title).map((p) => Object.assign({}, p, { article: 0, page }))).paras;
   recentUpdate(doc); B.shelfSave();                // nothing is drawn, so it is kept from here
 }
 

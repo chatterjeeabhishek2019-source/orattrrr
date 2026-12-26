@@ -87,7 +87,7 @@ function paint() {
   S.arts.forEach((a, n) => {
     a.name = nameOf(a) || a.title || ""; if (a.name.length > 46) a.name = a.name.slice(0, 44) + "…";
     a.parts.forEach((p, k) => {
-      const b = el("div", "mkbox" + (S.sel === n ? " on" : "") + (S.sel === n && S.part === k ? " cur" : "") + (a.side ? " side" : "") + (p.y < 0.03 ? " top" : ""));
+      const b = el("div", "mkbox" + (S.sel === n ? " on" : "") + (S.sel === n && S.part === k ? " cur" : "") + (a.side ? " side" : "") + (p.y < 0.03 ? " inside" : ""));
       b.style.cssText = "left:" + p.x * 100 + "%;top:" + p.y * 100 + "%;width:" + p.w * 100 + "%;height:" + p.h * 100 + "%;--hue:" + hue(n);
       b.tabIndex = 0; b.setAttribute("role", "button"); b.dataset.n = n; b.dataset.k = k;
       b.setAttribute("aria-pressed", String(S.sel === n && S.part === k));
@@ -105,7 +105,7 @@ function paint() {
     add.type = del.type = "button"; add.title = "For an article that bends round something, or goes on elsewhere on the page";
     add.onclick = () => { S.adding = !S.adding; paint(); };
     del.onclick = removeSel; row.append(add, del);
-    const stories = S.arts.map((x, i) => i).filter((i) => i !== S.sel && !S.arts[i].side), before = earlier();
+    const stories = S.arts.map((x, i) => i).filter((i) => i !== S.sel && !S.arts[i].side), before = others(a);
     const hosts = S.arts.some((x) => x.side && x.side === a.id) ? [] : stories;          // a story with side boxes of its own is not one itself
     if (hosts.length || before.length) {
       const lab = el("label", "mkside"), pick = document.createElement("select");
@@ -114,7 +114,7 @@ function paint() {
       before.forEach((b) => pick.add(new Option("Goes on from photo " + (b.k + 1) + ": " + (b.a.name || "article " + (b.n + 1)), "on:" + b.a.id)));
       hosts.forEach((i) => pick.add(new Option("A side box of " + label(i), S.arts[i].id)));
       pick.value = a.on ? "on:" + a.on : a.side || ""; if (pick.selectedIndex < 0) pick.value = "";
-      pick.onchange = () => { remember(); const v = pick.value; a.on = v.startsWith("on:") ? v.slice(3) : null; a.side = v && !a.on ? v : null; paint(); };
+      pick.onchange = () => { remember(); const v = pick.value; a.told = true; a.on = v.startsWith("on:") ? v.slice(3) : null; a.side = v && !a.on ? v : null; paint(); };
       lab.appendChild(pick); head.appendChild(lab);
     } else head.appendChild(el("span", "", a.name || "No headline in this box"));
     sel.appendChild(row);
@@ -127,14 +127,30 @@ function paint() {
 }
 // ------------------------------------------------------------------ several photos: the small pictures, and what the main button does
 const many = () => !!P && P.list.length > 1;
-function earlier() {                               // the stories on the photos before this one
-  if (!P) return [];
-  return P.list.slice(0, P.k).flatMap((it, k) => (it.S ? it.S.arts.map((a, n) => ({ k, n, a })).filter((x) => !x.a.side && !x.a.on) : []));
+const everyArt = () => (P ? P.list.flatMap((it, k) => (it.S ? it.S.arts.map((a, n) => ({ k, n, a })) : [])) : []);
+const beginning = (a) => (a.on && !a.side ? everyArt().find((x) => x.a.id === a.on && !x.a.side) : null);      // the article a goes on from, if it is still marked
+function others(a) {                               // the stories on the other photos that a could go on from: those before it first
+  const after = (x) => { for (let i = 0; i < 50 && x; i++) { if (x === a) return true; const b = beginning(x); x = b && b.a; } return false; };
+  const list = everyArt().filter((x) => x.k !== P.k && !x.a.side && (!x.a.on || x.a.id === a.on) && !after(x.a));
+  return list.filter((x) => x.k < P.k).concat(list.filter((x) => x.k > P.k));
 }
+// 26 Dec 2026 (d): stories that go on from one photo to another are found and joined (webjoin.js). What the listener has
+// said about a box stands.
+function relink() {
+  const list = P.list.flatMap((it, k) => {
+    if (!it.S) return [];
+    const was = S; S = it.S;
+    try { return it.S.arts.filter((a) => !a.side).map((a) => ({ k, id: a.id, a, s: window.webJoin.signs(a.title || nameOf(a), linesIn(a)) })); } finally { S = was; }
+  });
+  list.forEach((x) => { if (x.a.auto && !x.a.told) { x.a.on = null; x.a.auto = false; } });
+  const by = new Map(list.map((x) => [x.id, x.a]));
+  window.webJoin.links(list).forEach((l) => { const a = by.get(l.to); if (!a.told && !a.on) { a.on = l.from; a.auto = true; } });
+}
+const listed = (t) => (t.length < 2 ? t.join("") : t.slice(0, -1).join(", ") + " and " + t[t.length - 1]);
 const settled = (it) => it.seen || !!it.error;
 const nextPhoto = () => { const after = P.list.findIndex((it, k) => k > P.k && !settled(it)); return after >= 0 ? after : P.list.findIndex((it) => !settled(it)); };
 function foot() {
-  const go = $("mkGo"), all = P.list.reduce((n, it) => n + (it.S ? it.S.arts.length : 0), 0), nx = many() ? nextPhoto() : -1;
+  const go = $("mkGo"), all = everyArt().filter((x) => !beginning(x.a)).length, nx = many() ? nextPhoto() : -1;
   if (nx === P.k) { go.disabled = true; go.textContent = "Looking at photo " + (nx + 1) + "…"; }      // the last one, still on its way
   else if (nx >= 0) { go.disabled = false; go.textContent = "Next: photo " + (nx + 1) + " of " + P.list.length; }
   else {
@@ -163,6 +179,15 @@ function foot() {
     one.onclick = () => finish("whole");
     put.onclick = () => { remember(); S.arts.push(...it.repeats.left); it.told = true; paint(); };
     const row = el("div", "mkrow"); row.append(one, put); same.appendChild(row);
+  }
+  const joined = it.S ? it.S.arts.map((a, n) => ({ a, n, b: beginning(a) })).filter((x) => x.b && x.a.auto) : [];
+  if (joined.length) {
+    const one = joined.length === 1, from = [...new Set(joined.map((x) => x.b.k + 1))].sort((p, q) => p - q);
+    same.append(el("span", "", (one ? "Box " : "Boxes ") + listed(joined.map((x) => String(x.n + 1))) + (one ? " goes" : " go") + " on from photo" + (from.length > 1 ? "s " : " ") + listed(from.map(String))
+      + (one ? ", so the two are read as one article." : ", so each is joined to its beginning there.")));
+    const no = el("button", "btn", one ? "Keep it apart" : "Keep them apart"); no.type = "button";
+    no.onclick = () => { remember(); joined.forEach((x) => { x.a.on = null; x.a.auto = false; x.a.told = true; }); paint(); };
+    same.append(no);
   }
   same.classList.toggle("hidden", !same.childNodes.length);
 }
@@ -355,6 +380,7 @@ async function mark(files, alive) {
       if (!r.ok) throw new Error("The photo could not be shown. Try opening it again.");
       arrive(it, page, URL.createObjectURL(await r.blob()));
       if (P !== mine) { URL.revokeObjectURL(it.url); return answer; }
+      if (mine.list.length > 1) try { relink(); } catch (e) { console.error(e); }      // no joins found: the photos are still marked
     } catch (e) {
       if (P !== mine) return answer;
       if (/cannot identify image|Could not read this file/i.test(e.message)) e.message = "This file is not a photo that can be opened.";
@@ -362,7 +388,7 @@ async function mark(files, alive) {
       if (e.code === "no_key" || mine.list.every((x) => x.error)) { P = null; S = null; if (dlg.open) dlg.close(); $("mkPhotos").innerHTML = ""; throw first; }
     }
     if (!dlg.open && it.S) { dlg.showModal(); display(k); }
-    else if (dlg.open) { if (mine.k === k) display(k); else foot(); }
+    else if (dlg.open) { if (mine.k === k) display(k); else if (S && S.sel >= 0 && !g) paint(); else foot(); }
   }
   return answer;
 }
@@ -428,12 +454,21 @@ function readAll(list, take, end) {
   const id = "b" + ++batches, order = [], byId = new Map(), got = new Map(), mine = new Set();
   let next = 0, sent = 0, out = 0, sending = false, dead = false;
   list.forEach((p, k) => p.arts.forEach((a, n) => byId.set(a.id, { k, n, id: a.id, side: a.side, on: a.on })));
-  const root = (x) => { for (let i = 0; i < 50 && x.on && byId.has(x.on); i++) x = byId.get(x.on); return x; };
-  const all = [...byId.values()];
+  const all = [...byId.values()], hosted = (x) => x.side && byId.has(x.side);
+  const root = (x) => {
+    const seen = [x];
+    for (;;) {
+      const y = !hosted(x) && x.on && byId.get(x.on);
+      if (!y || hosted(y)) return x;
+      if (seen.includes(y)) return seen.reduce((p, q) => (all.indexOf(q) < all.indexOf(p) ? q : p));      // each goes on from the other: the first is the beginning
+      seen.push(x = y);
+    }
+  };
   all.forEach((x) => { const r = root(x); x.to = r !== x ? r.id : null; });
   for (const x of all) {
     if (x.to || x.side && byId.has(x.side)) continue;
     const parts = [x].concat(all.filter((y) => y.to === x.id));
+    parts.slice(0, -1).forEach((y) => { y.more = true; });
     order.push(...parts, ...parts.flatMap((p) => all.filter((y) => !y.to && y.side === p.id)));
   }
   const key = (k, n) => k + ":" + n;
@@ -455,20 +490,32 @@ function readAll(list, take, end) {
     }
     sending = false;
   };
-  const b = { id, n: order.length, cancel: () => { if (dead) return; dead = true; mine.forEach(cancel); }, over: () => dead };
+  // which article that is, of how many: the parts of one story count as one
+  const b = { id, n: order.length, stories: order.filter((x) => !x.to).length, story: (i) => order.slice(0, i + 1).filter((x) => !x.to).length, cancel: () => { if (dead) return; dead = true; mine.forEach(cancel); }, over: () => dead };
   more();
   return b;
 }
 const num = (a) => a || 0;
 const sameText = (a, b) => plain(a) === plain(b);
-// another article, after those that are here. k: which photo it is on; to: the number of the article it goes on from
-function append(d, add, k, to) {
+// the first part of a story whose rest is still being read: it is shown without its half sentence and "Turn to page"
+const opened = (d, x) => (x && x.more ? Object.assign({}, d, { paras: window.webJoin.open(d.paras, 0) }) : d);
+// another article, after those that are here. x: { k: which photo it is on, more: it goes on too }; to: the number of the
+// article it goes on from; apart: that article's end is being read aloud
+function append(d, add, x, to, apart) {
+  const k = x.k;
   const n = d.articles.length, out = Object.assign({}, d), at = (p, a) => Object.assign({}, p, { article: a, page: k + 1 });
   out.articles = d.articles.slice();
   if (to != null && to >= 0) {
     const t = out.articles[to] = Object.assign({}, d.articles[to]), first = add.articles[0] || {};
     t.verified = t.verified === true && first.verified === true; t.issues = (t.issues || []).concat(first.issues || []); t.why = [...new Set((t.why || []).concat(first.why || []))];
-    out.paras = d.paras.concat(add.paras.filter((p) => !(p.headline && (p.ocr === false || sameText(p.sentences.join(" "), t.title)))).map((p) => { const q = at(p, to); delete q.headline; return q; }));
+    const mine = add.paras.filter((p) => p.article == null || p.article === 0), more = window.webJoin.rest(mine, t.title, first.title);
+    const r = window.webJoin.join(d.paras, to, (x.more ? window.webJoin.open(more.map((p) => at(p, 0)), 0) : more).map((p) => at(p, to)), apart);
+    out.paras = r.paras; out.seam = r;
+    const boxes = add.articles.slice(1);           // a box found inside its boundary stays a box
+    out.articles.push(...boxes.map((a) => Object.assign({}, a, { page: k + 1 })));
+    out.paras = out.paras.concat(add.paras.filter((p) => p.article > 0).map((p) => at(p, p.article - 1 + n)));
+    const head = add.paras.find((p) => p.headline && p.article === 0 && p.ocr !== false);
+    add = Object.assign({}, add, { notes: ["\u201c" + t.title + "\u201d goes on in photo " + (k + 1) + (head && !sameText(first.title, t.title) ? ", under the headline \u201c" + first.title + "\u201d" : "") + ": the two parts are joined."].concat(add.notes) });
   } else {
     out.articles = out.articles.concat(add.articles.map((a) => Object.assign({}, a, { page: k + 1 })));
     out.paras = d.paras.concat(add.paras.map((p) => at(p, p.article + n)));
@@ -497,17 +544,19 @@ async function whole(files, how) {
   let d = null, failed = "", done = 0;
   const at = new Map();                            // article's id -> its number in d
   await new Promise((ok) => {
-    const n = list.reduce((t, p) => t + p.arts.length, 0), line = () => how.tell("Reading " + (n > 1 ? Math.min(done + 1, n) + " of " + n + " articles" : "the article") + "… You can go on listening.");
-    line();
+    const line = () => how.tell("Reading " + (b.stories > 1 ? b.story(done) + " of " + b.stories + " articles" : "the article") + "… You can go on listening.");
     const b = readAll(list, (out, i, x) => {
       done++;
       if (out.error) failed = out.error;
-      else { const to = x.to != null && at.has(x.to) ? at.get(x.to) : null; if (to == null) at.set(x.id, d ? d.articles.length : 0); d = d ? append(d, out.doc, x.k, to) : firstDoc(out.doc, x.k, list); }
+      else { const to = x.to != null && at.has(x.to) ? at.get(x.to) : null; if (to == null) at.set(x.to != null ? x.to : x.id, d ? d.articles.length : 0); d = d ? append(d, to == null ? opened(out.doc, x) : out.doc, x, to) : firstDoc(opened(out.doc, x), x.k, list); }
+      if (out.error && x.to != null && d) d = Object.assign({}, d, { paras: window.webJoin.mend(d.paras) });
       if (how.alive()) line();
     }, ok);
+    line();
     const t = setInterval(() => { if (b.over()) clearInterval(t); else if (!how.alive()) { clearInterval(t); b.cancel(); ok(); } }, 1000);
   });
   if (!d) throw new Error(failed || "No words could be read inside the boundaries.");
+  d.paras = window.webJoin.mend(d.paras); delete d.seam;
   return d;
 }
 
@@ -527,20 +576,36 @@ start = function (list) {                          // eslint-disable-line no-glo
 };
 function grow(add, x) {
   if (x && x.to != null && live && live.at.get(x.to) === -1) return window.webCut.late(x.to, add, x.k + 1);      // it goes on from an article deleted meanwhile
-  const at0 = doc.paras.length, reading = qpos >= 0 && queue.length, last = flat.map((f, i) => i).filter((i) => !isHeld(flat[i])).pop();
-  const toTheEnd = reading && goOn && queue[queue.length - 1] === last, to = x && x.to != null && live && live.at.has(x.to) ? live.at.get(x.to) : null, d = append(doc, add, x ? x.k : 0, to);
-  d.baseKey = B.key(); d.proofTried = true; d.markWant = live && live.done < live.n ? live.n : 0;
-  window.webSwap({ doc: d, at: at0, count: to == null ? 0 : d.paras.length - at0, first: 0 });
+  let at0 = doc.paras.length; const reading = qpos >= 0 && queue.length, last = flat.map((f, i) => i).filter((i) => !isHeld(flat[i])).pop();
+  const toTheEnd = reading && goOn && queue[queue.length - 1] === last, to = x && x.to != null && live && live.at.has(x.to) ? live.at.get(x.to) : null;
+  const apart = to != null && !!reading && queue.some((i) => flat[i].para === window.webJoin.lastOf(doc.paras, to));      // its last paragraph is being listened to: that stays as it is
+  const d = append(doc, add, x || { k: 0 }, to, apart), seam = d.seam; delete d.seam;
+  if (seam) { at0 = seam.at; if (seam.grown) try { clipLen.clear(); } catch (e) {} }
+  d.baseKey = B.key(); d.proofTried = true; d.markWant = live && live.done < live.n ? live.stories : 0;
+  window.webSwap({ doc: d, at: at0, count: seam ? seam.count : 0, first: 0 });
   if ($("disc").classList.contains("on") || $("disc").classList.contains("open")) { const l = $("discLang").value; discSync(); $("discLang").value = l; }      // its count of articles
   if (toTheEnd && queue.length) flat.forEach((f, i) => { if (f.para >= at0 && !isHeld(f) && !queue.includes(i)) queue.push(i); });
 }
+// The rest of a story could not be read: the half sentence held back for it is shown after all. id: the story; none: all of them
+function mend(id) {
+  if (!doc) return;
+  (doc.bin || []).forEach((e) => { if (id == null || e.mid === id) e.paras = window.webJoin.mend(e.paras); });
+  const want = id == null ? null : live && live.at.has(id) ? live.at.get(id) : -2;
+  for (let k; (k = doc.paras.findIndex((p) => p.tail && (want == null || p.article === want))) >= 0;) {
+    const r = window.webJoin.join(doc.paras, doc.paras[k].article, [], qpos >= 0 && queue.some((i) => flat[i].para === k));
+    if (r.grown) try { clipLen.clear(); } catch (e) {}
+    window.webSwap({ doc: Object.assign({}, doc, { paras: r.paras, baseKey: B.key(), proofTried: true }), at: r.at, count: r.count, first: 0 });
+  }
+}
 function banner() {
   if (!live) return;
-  const t = "Reading article " + Math.min(live.done + 1, live.n) + " of " + live.n + "… You can listen to what is here already; the rest join it as they are read.";
+  const t = "Reading article " + live.batch.story(live.done) + " of " + live.stories + "… You can listen to what is here already; the rest join it as they are read.";
   proofBanner(t, "");
 }
 function settle(why) {                             // every article is in: the read-through for sense, once nothing is being read aloud
-  const mine = live; live = null;
+  const mine = live;
+  if (mine && doc && doc.markJob === mine.job) mend();
+  live = null;
   if (!mine || !doc || doc.markJob !== mine.job) return;
   const bad = mine.failed.length ? " " + mine.failed.join(" ") : "";
   const done = plural(doc.articles.filter((a) => !a.box).length, "article") + " read inside your boundaries." + (why ? " " + why : "") + bad;
@@ -566,25 +631,25 @@ async function open(files) {
     if (open.asked !== asked) return;
     if (!list) { heroFail(several ? "Nothing was read. Choose the photos again when you are ready." : "Nothing was read. Choose the photo again when you are ready."); return; }
     if (list === "whole") return pageLoad(readable(files));
-    const n = list.reduce((t, p) => t + p.arts.length, 0), text = (k) => (n > 1 ? "Reading article " + k + " of " + n + "…" : "Reading the article…");
-    heroBusy(text(1)); say(text(1));
+    const n = list.reduce((t, p) => t + p.arts.length, 0), text = (done) => (me.stories > 1 ? "Reading article " + me.batch.story(done) + " of " + me.stories + "…" : "Reading the article…");
     if (live) { live.batch.cancel(); live = null; }
-    const me = { job: "", batch: null, at: new Map(), n, done: 0, failed: [], shown: false };
+    const me = { job: "", batch: null, at: new Map(), n, done: 0, failed: [], shown: false, stories: n };
     const slow = setTimeout(() => { if (!me.shown && me.batch && !me.batch.over()) { heroBusy("Gemini is busy just now. This can take a few minutes…"); say("Gemini is busy just now. Your articles are still being read; this can take a few minutes."); } }, 45000);
     me.batch = readAll(list, (out, i, x) => {
       if (me.shown && (live !== me || !doc || doc.markJob !== me.job)) return me.batch.cancel();          // another document is open now
       me.done++;
-      if (out.error) { me.failed.push(out.error); if (!me.shown) heroBusy(text(Math.min(me.done + 1, n))); else if (me.done < n) banner(); return; }
+      if (out.error) { me.failed.push(out.error); if (!me.shown) heroBusy(text(me.done)); else { if (x.to != null) mend(x.to); if (me.done < n) banner(); } return; }
       if (!me.shown) {
-        const d = firstDoc(out.doc, x.k, list);
-        clearTimeout(slow); d.markJob = opening = me.job; d.proofTried = true; d.markWant = me.done < n ? n : 0;
-        me.shown = true; me.at.set(x.id, 0); live = null; pendingKind = "photo"; show(d); live = me;
-      } else { const n0 = doc.articles.length; grow(out.doc, x); if (doc.articles.length > n0) me.at.set(x.id, n0); }
+        const d = firstDoc(opened(out.doc, x), x.k, list);
+        clearTimeout(slow); d.markJob = opening = me.job; d.proofTried = true; d.markWant = me.done < n ? me.stories : 0;
+        me.shown = true; me.at.set(x.to != null ? x.to : x.id, 0); live = null; pendingKind = "photo"; show(d); live = me;
+      } else { const n0 = doc.articles.length; const alone = x.to == null || !me.at.has(x.to); grow(alone ? opened(out.doc, x) : out.doc, x); if (alone) me.at.set(x.to != null ? x.to : x.id, n0); }
       if (me.done < n) banner();
     }, () => {
       clearTimeout(slow); if (me.shown) return settle("");
       const t = me.failed[0] || "No words could be read inside the boundaries."; heroFail(t); say(t, true);
     });
+    me.stories = me.batch.stories; heroBusy(text(0)); say(text(0));
     me.job = me.batch.id + Date.now().toString(36);
     if (open.asked !== asked) me.batch.cancel();
   } catch (e) { if (open.asked === asked) { heroFail(e.message); say(e.message, true); } }
@@ -605,6 +670,7 @@ show = function (d, how) {                         // eslint-disable-line no-glo
   if (!(how && how.keep)) {
     open.asked = null; if (live) { live.batch.cancel(); live = null; }
     if (d.markJob && d.markJob !== opening) {      // a kept copy, opened again: if it was left before the end, it says so
+      if ((d.paras || []).some((p) => p.tail)) d.paras = window.webJoin.mend(d.paras);
       if (d.markWant) { const t = "You marked " + d.markWant + " articles and left before all were read; " + ((d.articles || []).length + (d.bin || []).length) + " are here. Open the photos again for the others."; if (!d.notes.includes(t)) d.notes = [t].concat(d.notes); }
       delete d.markJob; delete d.proofTried;       // and it is read through for sense now, if it never was
     }
