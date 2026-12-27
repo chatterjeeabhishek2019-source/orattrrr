@@ -1055,6 +1055,31 @@ h1.big { font-variation-settings: "opsz" var(--ol); }
 }
 body.picking .cutsnack { bottom: calc(var(--dockh, 0px) + 84px); }
 @media (max-width: 520px) { body.picking.cancut .cutsnack { bottom: calc(var(--dockh, 0px) + 128px); } }
+/* 27 Dec 2026: choosing the tune of an article (webtune.js). As in the chapter list, only the list itself scrolls. */
+#musicSheet .mtune { display: flex; align-items: center; justify-content: space-between; gap: 18px; width: 100%; min-height: var(--tap); padding: 18px 0; border: 0; border-bottom: var(--hair) solid var(--line); background: none; color: var(--ink); text-align: left; cursor: pointer; }
+#musicSheet .mtune.hidden { display: none; }
+#musicSheet .mtune b { display: block; font: var(--wm) 24px/1.15 var(--display); font-variation-settings: 'opsz' var(--om); }
+#musicSheet .mtune i { display: block; margin-top: 6px; font: italic 400 15px/1.4 var(--read); color: var(--soft); }
+#musicSheet .mtune em { flex: none; font: var(--capw) var(--cap)/1 var(--ui); letter-spacing: .14em; text-transform: uppercase; text-decoration: underline; text-underline-offset: 4px; }
+.tunesheet .bsheet { display: flex; flex-direction: column; }
+.tunesheet .bsheet > * { flex: none; }
+.tunesheet .bsheet > .menu { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.tunesheet .docline { flex: none; margin: 0 0 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tunelist { flex: 1 1 auto; min-height: 132px; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y; border-top: var(--hair) solid var(--line); border-bottom: var(--hair) solid var(--line); }
+.tunegenre { padding: 22px 0 8px; font: var(--capw) var(--cap)/1.2 var(--ui); letter-spacing: var(--track); text-transform: uppercase; color: var(--soft); }
+.tune { display: flex; align-items: stretch; gap: 14px; border-top: var(--hair) solid var(--line); }
+.tune:first-child { border-top: 0; }
+.menu .tune button { width: auto; border: 0; background: none; color: var(--ink); cursor: pointer; }
+.menu .tune button:hover:not(:disabled) { padding-left: 0; }
+.menu .tune .hear { flex: none; align-self: center; justify-content: center; width: 46px; height: 46px; min-height: 46px; padding: 0; border: var(--hair) solid var(--line2); border-radius: 50%; }
+.menu .tune .hear:hover:not(:disabled) { padding: 0; }
+.menu .tune .hear.on { background: var(--ink); color: var(--solid-ink); }
+.menu .tune .take { flex: 1; min-width: 0; padding: 12px 0; text-align: left; }
+.tune .take span { flex: 1; min-width: 0; }
+.tune .take b { display: block; font: var(--ws) 19px/1.2 var(--display); font-variation-settings: 'opsz' var(--os); }
+.tune .take i { display: block; margin-top: 3px; font: italic 400 14.5px/1.35 var(--read); color: var(--soft); }
+.tune .i { width: 22px; height: 22px; flex: none; } .tune .take .i { visibility: hidden; color: var(--gold); } .tune.on .take .i { visibility: visible; }
+.tune.now .take b::after { content: "Now"; margin-left: 10px; font: italic 400 13.5px/1 var(--read); color: var(--gold); }
 </style>
 </head>
 <body>
@@ -4031,5 +4056,6 @@ refreshState(true);
 <script src="webtone.js"></script>
 <script src="webproof.js"></script>
 <script src="webcut.js"></script>
+<script src="webtune.js"></script>
 </body>
 </html>

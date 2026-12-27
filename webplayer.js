@@ -23,14 +23,7 @@ $("npPrev").title = "Previous sentence"; $("npNext").title = "Next sentence";
 // ------------------------------------------------------------------ the music sheet
 // The Music option opens a sheet rather than flicking the music on and off unseen: a switch, a large volume slider,
 // and which music was chosen for the piece.
-const NAMES = {
-  light_acoustic: "Light acoustic", modern_minimal: "Modern minimal", cafe_jazz: "Café jazz", intimate_piano: "Piano and cello",
-  indian_folk: "Indian folk", upbeat_bright: "Bright and upbeat", tense_pulse: "Tense pulse", hopeful_strings: "Hopeful strings",
-  dreamy_ambient: "Dreamy ambient", business_pulse: "Business", economy_markets: "Economy and markets",
-  politics_newsroom: "Politics", world_affairs: "World affairs", sports_drive: "Sport: match day",
-  sports_glory: "Sport: the big moment", tech_future: "Technology", bollywood_buzz: "Entertainment",
-};
-const nameOf = (id) => NAMES[id] || String(id || "").replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+const nameOf = (id) => (music.tracks[id] || {}).name || String(id || "").replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
 
 const sc = el("div", "scrim"); sc.id = "musicSheet";
 sc.innerHTML =
@@ -60,8 +53,9 @@ function paintSheet() {
     : playing ? "The music is resting at this point of the piece. It comes back at this level." : "Nothing is playing now. You will hear this level when the reading goes on.";
   sc.querySelector(".mvol").classList.toggle("dim", !music.on);
   why.textContent = !music.on ? "Off. Music is chosen for each piece, and left out for grave subjects."
-    : music.track ? "Playing: " + nameOf(music.track) + ". Chosen for this piece."
+    : music.track ? "Playing: " + nameOf(music.track) + "."
     : "On. Chosen for each piece, and left out for grave subjects.";
+  if (window.webTunes) window.webTunes.paint();
 }
 on.onchange = () => {
   if ($("musicToggle").checked !== on.checked) $("musicToggle").click();
