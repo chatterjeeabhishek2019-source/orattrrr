@@ -2249,7 +2249,7 @@ def _web_routes(method, path, headers, data):
         key = (json.loads(data.decode("utf-8") or "{}").get("key") or "").strip()
         if not re.fullmatch(r"[A-Za-z0-9_.\-]{20,200}", key):       # Google's newer Gemini keys contain dots
             return _reply(400, {"error": "That does not look like a Gemini API key."})
-        if key == server.read_key():
+        if server.is_google_key(key):
             return _reply(400, {"error": "Not saved: this " + server.WRONG_BOX})
         with open(GEMINI_FILE, "w", encoding="utf-8") as f:
             f.write(key)
@@ -2267,7 +2267,7 @@ def _web_routes(method, path, headers, data):
         key = (json.loads(data.decode("utf-8") or "{}").get("key") or "").strip()
         if not re.fullmatch(r"[A-Za-z0-9_.\-]{20,200}", key):
             return _reply(400, {"error": "That does not look like a Gemini API key."})
-        if key == server.read_key():
+        if server.is_google_key(key):
             return _reply(400, {"error": "Not saved: this " + server.WRONG_BOX})
         if key == gemini_key():
             return _reply(400, {"error": "This is the same key as the first one. The second key must come from a project with billing switched on."})

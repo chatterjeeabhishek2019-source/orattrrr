@@ -882,10 +882,22 @@ def _misread(pcm, text, lang):
     return wrong
 
 
-def wrong_box(key, status=403, msg="denied on the service"):
+def wrong_box(key, status, msg):
     """The Google key (standard voice, photos) pasted where the Gemini key belongs, 29 Dec 2026: Google then says only
-    "Permission denied on the service.", which tells the listener nothing."""
-    return bool(key) and (key == read_key() or (status == 403 and "denied on the service" in (msg or "").lower() and "." not in key))
+    "Permission denied on the service.", which tells the listener nothing. Only Google's refusal decides: an older key can
+    serve both."""
+    return status == 403 and "denied on the service" in (msg or "").lower() and (key == read_key() or "." not in key)
+
+
+def is_google_key(key):
+    """True when the key about to be saved for Gemini is the saved Google key and Google refuses it for Gemini."""
+    if not key or key != read_key():
+        return False
+    status, text = _gemini_post(GEMINI_ENDPOINT % "gemini-flash-lite-latest", json.dumps({"contents": [{"parts": [{"text": "Say yes."}]}]}).encode("utf-8"), key, 20)
+    try:
+        return wrong_box(key, status, json.loads(text)["error"]["message"])
+    except (ValueError, KeyError, TypeError):
+        return False
 
 
 WRONG_BOX = ("is your Google key, the one for the standard voice and photos. Gemini needs its own key: copy it in Google AI Studio, "
@@ -910,7 +922,7 @@ def check_keys():
             msg = json.loads(text)["error"]["message"]
         except (ValueError, KeyError, TypeError):
             msg = ""
-        if status != 200 and wrong_box(key, status, msg):
+        if wrong_box(key, status, msg):
             out.append("The key saved as " + name[0].lower() + name[1:] + " " + WRONG_BOX)
         elif _credit_out(status, msg):
             _rest_no_credit(which)
