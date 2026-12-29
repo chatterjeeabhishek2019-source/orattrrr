@@ -713,7 +713,7 @@ def _ask_gemini(text, lang, speaker, step=GEMINI_STEPS[0]):
         elif status >= 500:
             _gemini_rest(step, 600, "Google’s expressive voice is busy")
         elif status in (401, 403) or "API key" in msg or "API_KEY" in json.dumps(info):
-            _gemini_rest(("*", which), 6 * 3600, "Google refused the Gemini key (%s)" % msg[:120])
+            _gemini_rest(("*", which), 6 * 3600, "the key saved for Gemini is your Google key, not a Gemini key" if wrong_box(_key_of(step), status, msg) else "Google refused the Gemini key (%s)" % msg[:120])
         elif status == 404:                           # the model has been retired or renamed
             _gemini_rest(step, 24 * 3600, "a Gemini voice model is no longer offered")
         raise GeminiPass(msg)
@@ -882,6 +882,16 @@ def _misread(pcm, text, lang):
     return wrong
 
 
+def wrong_box(key, status=403, msg="denied on the service"):
+    """The Google key (standard voice, photos) pasted where the Gemini key belongs, 29 Dec 2026: Google then says only
+    "Permission denied on the service.", which tells the listener nothing."""
+    return bool(key) and (key == read_key() or (status == 403 and "denied on the service" in (msg or "").lower() and "." not in key))
+
+
+WRONG_BOX = ("is your Google key, the one for the standard voice and photos. Gemini needs its own key: copy it in Google AI Studio, "
+             "under API Keys, and paste it in Settings under Gemini.")
+
+
 def check_keys():
     """In plain words, whether Google accepts each Gemini key just now. One word is asked of a small model, and every voice
     may try again."""
@@ -900,7 +910,9 @@ def check_keys():
             msg = json.loads(text)["error"]["message"]
         except (ValueError, KeyError, TypeError):
             msg = ""
-        if _credit_out(status, msg):
+        if status != 200 and wrong_box(key, status, msg):
+            out.append("The key saved as " + name[0].lower() + name[1:] + " " + WRONG_BOX)
+        elif _credit_out(status, msg):
             _rest_no_credit(which)
             out.append(name + " is on Google’s pay-in-advance plan and its credit has run out, so Google refuses everything, the free allowance included. Add credit in Google AI Studio, under Billing.")
         elif status in (200, 429):

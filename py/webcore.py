@@ -800,6 +800,8 @@ def explain_gemini(code, msg):
     low = (msg or "").lower()
     if server._credit_out(code, msg):
         return "The credit on your Gemini key has run out, so Google refuses it. Add credit in Google AI Studio, under Billing."
+    if server.wrong_box(gemini_key(), code, msg):
+        return "The key saved for Gemini " + server.WRONG_BOX
     if code in (400, 401, 403) and ("api key" in low or "permission" in low or "not valid" in low):
         return "Gemini did not accept your Gemini key (Settings)."
     if code == 429:
@@ -2247,6 +2249,8 @@ def _web_routes(method, path, headers, data):
         key = (json.loads(data.decode("utf-8") or "{}").get("key") or "").strip()
         if not re.fullmatch(r"[A-Za-z0-9_.\-]{20,200}", key):       # Google's newer Gemini keys contain dots
             return _reply(400, {"error": "That does not look like a Gemini API key."})
+        if key == server.read_key():
+            return _reply(400, {"error": "Not saved: this " + server.WRONG_BOX})
         with open(GEMINI_FILE, "w", encoding="utf-8") as f:
             f.write(key)
         server._gemini["rest"].clear()             # a new key: every voice model may try again
@@ -2263,6 +2267,8 @@ def _web_routes(method, path, headers, data):
         key = (json.loads(data.decode("utf-8") or "{}").get("key") or "").strip()
         if not re.fullmatch(r"[A-Za-z0-9_.\-]{20,200}", key):
             return _reply(400, {"error": "That does not look like a Gemini API key."})
+        if key == server.read_key():
+            return _reply(400, {"error": "Not saved: this " + server.WRONG_BOX})
         if key == gemini_key():
             return _reply(400, {"error": "This is the same key as the first one. The second key must come from a project with billing switched on."})
         with open(GEMINI_FILE2, "w", encoding="utf-8") as f:
