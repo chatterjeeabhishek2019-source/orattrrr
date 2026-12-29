@@ -1039,7 +1039,7 @@ def _keep_model(doc, step):
 
 def gemini_clip(text, lang, speaker, doc=None, check=None, more=None, limit=GROUP_CHARS):
     """The expressive reading of one stretch, cached on disk like every clip. doc: the document being read (see
-    _gemini["docs"]): it is read by one model throughout, from the main model down, never back up. Without doc: from
+    _gemini["docs"]): new readings come from one model throughout, from the main model down, never back up. Without doc: from
     the main model, else from the first back-up that is not resting. Raises GeminiPass when none can read it.
     check: "must" (figures: used only if a listener confirms every one), "may" (a translation: listened to when a listener
     is free), or None (by its length alone).
@@ -1048,7 +1048,9 @@ def gemini_clip(text, lang, speaker, doc=None, check=None, more=None, limit=GROU
         with _gemini["lock"]:
             floor = _gemini["docs"].get(doc, 0) if doc else 0
         steps = GEMINI_STEPS[floor:]
-        models = list(dict.fromkeys(m for m, _ in (steps[:1] if doc else GEMINI_STEPS)))
+        # The document's own voice first, then a saved reading by any other: it has been paid for, and Google counts every
+        # request (29 Dec 2026: a reopened book asked again, and with the day's requests used up the standard voice read).
+        models = list(dict.fromkeys(m for m, _ in (steps[:1] if doc else ()) + GEMINI_STEPS))
         pcm = _saved(models, text, lang, speaker)
         if pcm is not None:
             _release()
