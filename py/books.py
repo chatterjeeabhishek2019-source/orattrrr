@@ -34,6 +34,15 @@ ENDS = ".!?:;।\"”’)…"
 OPENING = "Opening pages"
 
 
+FIGURE = re.compile(r"^(?:figure|fig\.?|table|chart|exhibit|graph|diagram|illustration|plate|चित्र|तालिका)\s*\d+(?:[.\-–]\d+)*[a-z]?\b", re.I)
+
+
+def _head_key(t):
+    """A running head as compared from page to page: figures alike, and letter-spaced print closed up."""
+    k = _norm(t)
+    return k.replace(" ", "") if _SPACED.search(t) else k
+
+
 def _norm(t):
     t = re.sub(r"\d+", "#", t.lower())
     return re.sub(r"[^\w#]+", " ", t).strip()
@@ -94,7 +103,44 @@ def _label_case(t):
 
 # ------------------------------------------------------------------ PDF
 
-def strip_furniture(pages):
+_SPACED = re.compile(r"(?:(?<!\S)\S(?!\S)\s*){5,}")
+
+
+def _letters(t):
+    """The words as bare letters and digits, spaces ignored: a running head is often set with a space between its
+    letters ("C H A P T E R 5 T R A D I N G  W I T H"), and never the same way twice."""
+    return re.sub(r"[\W_]+", "", (t or "").lower())
+
+
+def head_names(title, outline):
+    """29 Dec 2026: what a running head may say, from the book's own contents: each chapter's title, with and without
+    its "Chapter 5", and the book's title. A short chapter prints its head once or twice, too seldom to be caught by
+    being repeated."""
+    out = {}
+    for o in outline or []:
+        t = o.get("title") or ""
+        for v in (t, re.sub(r"^(?:chapter|part|section|unit|lesson)\s+(?:\d+|[ivxlcdm]+)\b[\s.:\-–—]*", "", t, flags=re.I)):
+            k = _letters(v)
+            if len(k) >= 6:
+                out[k] = min(out.get(k, 1 << 30), o.get("page") or 0)
+    k = _letters(re.sub(r"\s[-–—_]\s.*$", "", title or ""))
+    if len(k) >= 8:
+        out.setdefault(k, 0)
+    return out
+
+
+def _is_head(t, names, page):
+    """Is this line, at the top or foot of a page, one of those titles (with or without a page number at an end)?"""
+    k = re.sub(r"^\d{1,3}|\d{1,3}$", "", _letters(t))
+    k2 = re.sub(r"^(?:chapter|part|section)\d{1,2}", "", _letters(t))
+    k2 = re.sub(r"\d{1,3}$", "", k2)
+    for v in (_letters(t), k, k2):
+        if v in names and names[v] != page:
+            return True
+    return False
+
+
+def strip_furniture(pages, names=None, first=1):
     """pages: [{"w", "h", "lines": [{"t", "x", "y", "w", "h"}]}] in points, y from the top. Returns the pages without
     their running heads, feet and page numbers, and how many lines were left out."""
     heights = [l["h"] for p in pages for l in p["lines"] if l["t"].strip()]
@@ -119,16 +165,21 @@ def strip_furniture(pages):
     seen = {}
     for top, foot in zones:
         for where, group in (("t", top), ("f", foot)):
-            for key in {_norm(l["t"]) for l in group}:
+            for key in {_head_key(l["t"]) for l in group}:
                 seen[(where, key)] = seen.get((where, key), 0) + 1
     need = 2 if len(pages) <= 6 else 3
     removed = 0
-    for p, (top, foot) in zip(pages, zones):
+    for n, (p, (top, foot)) in enumerate(zip(pages, zones), first):
+        n = p.get("n") or n
         drop = []
         for where, group in (("t", top), ("f", foot)):
             for l in group:
-                key = _norm(l["t"])
+                key = _head_key(l["t"])
+                if FIGURE.match(l["t"].strip()) or any(FIGURE.match(m["t"].strip()) and abs(m["y"] - l["y"]) < l["h"] for m in p["lines"]):
+                    continue                 # "Figure 5.3" at the foot of many pages belongs to its picture (29 Dec 2026)
                 if PAGE_NO.match(l["t"].strip()):
+                    drop.append(l)
+                elif names and l["h"] <= body * 1.1 and _is_head(l["t"], names, n) and not _labels_title(l, p["lines"]):
                     drop.append(l)
                 elif l["h"] <= body * 1.3 and len(key) >= 2 and seen.get((where, key), 0) >= need and not _labels_title(l, p["lines"]):
                     drop.append(l)           # the same words at the top (or foot) of three pages or more (two in a short PDF)
@@ -215,6 +266,115 @@ def small_caps(pages):
     return joined
 
 
+MARK = re.compile(r"^(?:[•▪●◦■□▶➤✓✔]|\(?\d{1,2}[.)]|\(?[a-z][.)])$")
+_SYMBOL = re.compile(r"^[snlqvwu§Øü·Ÿ\uf000-\uf0ff](?:\x00)?$")
+
+
+def tidy_lines(pages):
+    """29 Dec 2026, from the user's book (Minervini), where these were read aloud as printed odds and ends:
+    * a list's number or bullet stands apart from its item, so all the numbers came first and the items after them (and
+      a "4." at the foot of a page was taken for a page number): it is put back on its item's line;
+    * a bullet drawn with a symbol typeface comes out as the letter "s": it is made a bullet;
+    * a chapter's large first letter ("M" beside "y success in the market") is put back on its word."""
+    done = {"marks": 0, "capitals": 0}
+    heights = [l["h"] for p in pages for l in p.get("lines") or [] if l["t"].strip()]
+    body = statistics.median(heights) if heights else 10
+    for p in pages:
+        lines = p.get("lines") or []
+        if not lines or (p.get("cols") or 1) >= 4:
+            continue
+        gone = set()
+        for l in lines:
+            t = l["t"].replace("\x00", "").strip()
+            symbol = _SYMBOL.match(l["t"].strip()) is not None
+            if not (symbol or MARK.match(t)) or l["w"] > l["h"] * 2.2:
+                continue
+            right = [m for m in lines if m is not l and id(m) not in gone and abs(m["y"] + m["h"] - l["y"] - l["h"]) <= max(2, l["h"] * 0.35)
+                     and -l["h"] * 0.3 <= m["x"] - (l["x"] + l["w"]) <= l["h"] * 3 and re.search(r"[^\W\d_]", m["t"])
+                     and not MARK.match(m["t"].strip())]
+            if not right:
+                continue
+            m = min(right, key=lambda m: m["x"])
+            if symbol and (l.get("f") or "") == (m.get("f") or "") and not re.search(r"[\x00\uf000-\uf0ff]", l["t"]):
+                continue                       # a real letter in the text's own typeface
+            m["t"] = ("•" if symbol else t) + " " + m["t"].strip()
+            m["tx"] = m["x"]                    # where the item's own words start: its next lines start there too
+            m["w"] = m["x"] + m["w"] - l["x"]
+            m["x"] = l["x"]
+            m["item"] = True
+            gone.add(id(l))
+            done["marks"] += 1
+        for l in lines:
+            m = re.match(r"^(?:\x00\s+|[snlqvwu§Øü](?:\x00\s*|\s{1,3}))(?=[A-Z0-9“‘\"(])", l["t"])
+            if m and ("\x00" in m.group(0) or l["t"][0] in "§Øü" or (l["t"][0] == "s" and m.end() >= 2)):
+                l["t"] = "• " + l["t"][m.end():]
+                l["item"] = True
+                done["marks"] += 1
+        for l in lines:
+            t = l["t"].strip()
+            if id(l) in gone or l["h"] < body * 1.6 or not re.match(r"^[“\"‘']?[A-Z]$", t):
+                continue
+            side = [m for m in lines if m is not l and id(m) not in gone and m["h"] < l["h"] * 0.75 and m["y"] + m["h"] > l["y"] and m["y"] < l["y"] + l["h"]
+                    and -l["h"] * 0.4 <= m["x"] - (l["x"] + l["w"]) <= l["h"] * 0.8]
+            if not side:
+                continue
+            m = min(side, key=lambda m: m["y"])
+            w = re.match(r"[^\W\d_]+", m["t"].strip())
+            if not w:
+                continue
+            one = t[-1] in "AIO" and (not w.group(0)[0].islower() and not w.group(0).isupper()
+                                      or _word(w.group(0)) and not (_word(t[-1] + w.group(0)) and t[-1] != "A"))
+            m["t"] = t + (" " if one else "") + m["t"].strip()
+            m["w"] = m["x"] + m["w"] - l["x"]
+            m["x"] = l["x"]
+            m["opens"] = True
+            for q in side:
+                q["x"] = l["x"]                 # the lines beside the letter are not indented paragraphs
+            gone.add(id(l))
+            done["capitals"] += 1
+        if gone:
+            p["lines"] = [l for l in lines if id(l) not in gone]
+    return done
+
+
+def _word(w):
+    import director
+    return director._known(w.lower())
+
+
+def close_up(t):
+    """"C H A P T E R 1" -> "Chapter 1": a heading printed with a space between its letters, put back into words."""
+    if not _SPACED.search(t):
+        return t
+    toks = t.split()
+    if sum(1 for w in toks if len(w) == 1) < len(toks) * 0.7:
+        return t
+    out = []
+    for run in re.findall(r"[^\W\d_]+|\d+|[^\w\s]+", "".join(toks)):
+        if not run[0].isalpha() or len(run) > 60:
+            out.append(run)
+            continue
+        best = {0: (0, [])}                         # the fewest known words that make up the run
+        for j in range(1, len(run) + 1):
+            for i in range(max(0, j - 18), j):
+                w = run[i:j]
+                if i in best and (len(w) > 1 and _word(w) or w.lower() in ("a", "i")):
+                    c = (best[i][0] + (1 if len(w) > 2 else 1.6), best[i][1] + [w])
+                    if j not in best or c[0] < best[j][0]:
+                        best[j] = c
+        out += best[len(run)][1] if len(run) in best else [run]
+    s = _title_case(out) if "".join(toks).isupper() else " ".join(out)
+    return re.sub(r"\s+([,.;:!?’”)])", r"\1", s)
+
+
+def _rejoin(a, b):
+    """A word cut at a line's end: "accumula-" + "tion" is one word, "ever-" + "increasing" keeps its hyphen."""
+    h, t = re.search(r"[A-Za-z]{2,}(?=-$)", a), re.match(r"[a-z]{3,}", b)
+    if h and t and not _word(h.group(0) + t.group(0)) and _word(h.group(0)) and _word(t.group(0)):
+        return a + b
+    return a[:-1] + b
+
+
 def _labels_title(l, lines):
     """20 Dec 2026: "SECTION 5" at the top of a page with the chapter's title in bigger type under it is the chapter's
     label, not a running head, though every chapter has one ("Section #" seen on eleven pages)."""
@@ -268,9 +428,26 @@ def _blocks_from_pages(pages, first=1):
                 ended = prev["t"].rstrip()[-1:] in ENDS
                 if big != cur["big"] or (big and gap > body * 0.6):
                     new = True
+                elif l.get("item") or l.get("opens"):
+                    new = True                     # a list's next item; a paragraph with a large first letter
+                elif FIGURE.match(t) and (not same_page or gap > body * 0.3 or ended or style != prev["style"]) and (
+                        style != prev["style"] or abs(l["h"] - prev["h"]) > 0.4 or ended):
+                    new = True
+                elif FIGURE.match(cur["t"]) and abs(l["h"] - prev["h"]) > 0.4:
+                    new = True                     # the caption ends where the text's own type begins again
+                elif same_page and cur.get("tx") is not None and abs(l["x"] - cur["tx"]) <= 2 and gap <= max(l["h"], prev["h"]) * 0.75:
+                    new = False                    # a list item runs on under its own first word
+                elif (p.get("cols") or 1) == 1 and style[0] and prev["style"][0] and style != prev["style"] and not ended and same_page \
+                        and gap > 0 and cur["n"] == 1 and len(cur["t"]) <= 70 and prev["x"] + prev["w"] < prev["right"] - body * 2.5 \
+                        and cur["t"][:1].isupper() and re.match(r"[A-Z“‘\"0-9]", t):
+                    new = True                     # 29 Dec 2026: a small heading in its own typeface over its paragraph
                 elif l.get("head") or prev.get("head") or LABEL.match(t) or LABEL.match(prev["t"].strip()) or (not same_page and len(t) <= 60 and (
                         CHAPTER_WORD.match(t) or extra_by_title(t))):
                     new = True                     # "SECTION 5" or "Acknowledgments" opening a page, and the line after a label
+                elif same_page and (p.get("cols") or 1) == 1 and cur["n"] == 1 and not ended and cur["above"] >= gap + body * 0.4 and gap > 0 \
+                        and len(cur["t"]) <= 70 and prev["x"] + prev["w"] < prev["right"] - body * 5 and cur["t"][:1].isupper() \
+                        and re.match(r"[A-Z“‘\"]", t):
+                    new = True                     # a short line with more space above it than below: a small heading
                 elif abs(l["h"] - prev["h"]) > max(l["h"], prev["h"]) * 0.2 and (ended or short or len(t) <= 60):
                     new = True                     # a change of type size: a heading, an epigraph, a quotation
                 elif same_page and gap > max(l["h"], prev["h"]) * 0.75:
@@ -289,13 +466,15 @@ def _blocks_from_pages(pages, first=1):
                 elif CHAPTER_WORD.match(t) and len(t) < 60 and ended:
                     new = True
             if new:
-                cur = {"page": n, "t": t, "big": big, "h": l["h"], "box": box, "chars": {}}
+                cur = {"page": n, "t": t, "big": big, "h": l["h"], "box": box, "chars": {}, "n": 1, "tx": l.get("tx"),
+                       "above": l["y"] - (prev["y"] + prev["h"]) if prev and prev["page"] == n else 0}
                 blocks.append(cur)
             else:
                 if cur["t"].endswith("-") and t[:1].islower():
-                    cur["t"] = cur["t"][:-1] + t
+                    cur["t"] = _rejoin(cur["t"], t)
                 else:
                     cur["t"] = cur["t"] + " " + t
+                cur["n"] += 1
             cur["chars"][style] = cur["chars"].get(style, 0) + len(t)
             prev = dict(l, page=n, t=t, right=right, style=style)
     for b in blocks:
@@ -304,10 +483,89 @@ def _blocks_from_pages(pages, first=1):
         b["t"] = re.sub(r"(?<=[a-z\u2019\"”)][.!?])(?=[A-Z\u201c][a-z])|(?<=[a-z][.!?][\"”\u2019])(?=[A-Z][a-z])", " ", b["t"])
         # and "trading:respect risk", "Scenario A.You bought": a word after a colon, or after a lone capital's full stop
         b["t"] = re.sub(r"(?<![a-z])(?!https?:|mailto:|ftp:)([a-z]{3,}):(?=[a-z]{3})", r"\1: ", b["t"])
+        b["t"] = re.sub(r"^(Chapter|Part|Section) (\d) (\d)$", r"\1 \2\3", b["t"])       # "C H A P T E R 1 0"
         b["t"] = re.sub(r"(?<=\b[A-Z][.])(?=[A-Z][a-z]{2})(?<!\b[A-Z][.][A-Z][.])", " ", b["t"])
         chars = b.pop("chars")
         b["style"] = max(chars, key=chars.get) if chars else ("", "")
     return [b for b in blocks if b["t"]]
+
+
+NUMBERS_ONLY = re.compile(r"^[^A-Za-z\u0900-\u09ff]*$")
+BLANK_PAGE = re.compile(r"^\W*this page (?:is |has been |was )?(?:intentionally )?left (?:intentionally )?blank\W*$", re.I)
+CREDIT = re.compile(r"^(?:\(?(?:chart|charts|photo|photograph|image|picture|graph|figure|data)s? (?:is |are )?(?:courtesy|reproduced|used by permission|by permission)\b|(?:source|courtesy)\s*:).{0,160}$", re.I)
+
+
+def tidy_blocks(blocks):
+    """29 Dec 2026: what stands around a book's pictures. The figures along a chart's sides, a chart's credit line and
+    "This page intentionally left blank" are left out; a caption that falls in the middle of a sentence ("how-" ... "ever")
+    is read after the paragraph instead. Returns the blocks and how many pieces were left out."""
+    out, left = [], 0
+    small = sorted(b["h"] for b in blocks)
+    body = small[len(small) // 2] if small else 10
+    pictured = {b["page"] for b in blocks if FIGURE.match(b["t"].strip())}
+    for k, b in enumerate(blocks):
+        t = b["t"].strip()
+        if b["page"] in pictured and b["h"] < body * 0.85 and len(t) <= 80 and t[-1:] not in ENDS and not FIGURE.match(t) \
+                and not (out and out[-1].get("cap") and out[-1]["page"] == b["page"]):
+            left += 1                               # the words printed inside a chart ("Operating income", "iPhone")
+            continue
+        if out and t[:1].islower() and not out[-1]["big"] and not out[-1].get("cap") and out[-1]["t"][-1:] in ";,)" and not b["big"] \
+                and not re.match(r"[a-z][.)]\s", t) and abs(out[-1]["h"] - b["h"]) < 0.6 and (out[-1]["page"] != b["page"] or out[-1]["t"][-1:] != ";"):
+            out[-1]["t"] += " " + t                 # the same sentence, over the page
+            continue
+        if BLANK_PAGE.match(t) or CREDIT.match(t):
+            left += 1
+            continue
+        if NUMBERS_ONLY.match(t) and not b["big"] and not (LABEL.match(t) and k + 1 < len(blocks) and blocks[k + 1]["big"]):
+            left += 1
+            continue
+        # "Figure 5.2a" and its words, set side by side, are one caption
+        if out and out[-1].get("cap") and out[-1]["page"] == b["page"] and re.fullmatch(FIGURE.pattern, out[-1]["t"], re.I) and not b["big"]:
+            out[-1]["t"] += ". " + t
+            out[-1]["h"] = b["h"]
+            continue
+        # and the note under it, in the caption's small type, goes with it
+        if out and out[-1].get("cap") and b["page"] == out[-1]["page"] and not b["big"] and not FIGURE.match(t) and b["h"] < body * 0.97 \
+                and len(t) <= 600:
+            out[-1]["t"] = out[-1]["t"] + ("" if out[-1]["t"][-1:] in ENDS else ".") + " " + t
+            continue
+        b["cap"] = bool(FIGURE.match(t)) and len(t) <= 400 and (b["h"] < body * 0.97 or not re.match(FIGURE.pattern + r"\s+[a-z]", t, re.I)
+                                                              or len(t) <= 60)
+        out.append(b)
+    k = 0
+    while k < len(out):                             # a sentence cut in two by captions is joined, and they follow it
+        j = k + 1
+        while j < len(out) and out[j].get("cap"):
+            j += 1
+        a = out[k]
+        if j > k + 1 and j < len(out) and not a["big"] and not a.get("cap") and not out[j]["big"] and a["t"][-1:] not in ENDS \
+                and out[j]["page"] - a["page"] <= 3 and not _BULLET.match(out[j]["t"]) and len(a["t"]) > 40:
+            b = out[j]
+            a["t"] = _rejoin(a["t"], b["t"]) if a["t"].endswith("-") and b["t"][:1].islower() else a["t"] + " " + b["t"]
+            del out[j]
+            continue                                # and again: it may be cut by another figure further on
+        k += 1
+    for b in out:
+        if b.get("cap") and b["t"][-1:] not in ENDS:
+            b["t"] += "."
+    return out, left
+
+
+def _title_blocks(title, texts, i):
+    """How many blocks from i print the chapter's title: "Chapter 5" / "Trading with" / "the Trend" under a chapter the
+    contents call "Chapter 5 Trading With the Trend" (it was read out twice)."""
+    want = {_letters(title), _letters(re.sub(r"^(?:chapter|part|section|unit|lesson)\s+(?:\d+|[ivxlcdm]+)\b[\s.:\-–—]*", "", title, flags=re.I))} - {""}
+    got, used, best = "", 0, 0
+    for page, t in texts[i:i + 6]:
+        if page != texts[i][0] or len(t) > 140:
+            break
+        got += _letters(t)
+        used += 1
+        if got in want:
+            best = used
+        if not any(w.startswith(got) for w in want):
+            break
+    return best
 
 
 def _fits(title, text):
@@ -545,7 +803,11 @@ def chapters(texts_and_pages, starts, ocr=False, groups=None):
         out.append((texts_and_pages[0][0], False, OPENING, 0, True))
     n = len(arts) - 1
     skip_next = False
+    skip = 0
     for i, (page, text) in enumerate(texts_and_pages):
+        if skip:
+            skip -= 1
+            continue
         if skip_next:
             skip_next = False
             continue
@@ -559,6 +821,10 @@ def chapters(texts_and_pages, starts, ocr=False, groups=None):
             if kinds.get(i):
                 arts[-1]["extra"] = kinds[i]
             out.append((page, False, title, n, True))
+            printed = _title_blocks(title, texts_and_pages, i)
+            if printed:
+                skip = printed - 1
+                continue
             if _fits(title, text) or _norm(text) == _norm(title):
                 # the heading itself is the title; a second title line joined into it is not read twice
                 if ": " in title and i + 1 < len(texts_and_pages) and _fits(title.split(": ", 1)[1], texts_and_pages[i + 1][1]):
@@ -594,8 +860,15 @@ def book_document(title, pages, outline=None, ocr=False, first=1, need=2):
             p["lines"] = [dict(l, x=l["x"] * W, y=l["y"] * H, w=l["w"] * W, h=l["h"] * H) for l in p.get("lines") or []]
     if not ocr:
         small_caps(pages)
-    pages, removed = strip_furniture(pages)
+    tidy_lines(pages)
+    pages, removed = strip_furniture(pages, head_names(title, outline), first)
+    for p in pages:
+        for l in p["lines"]:
+            l["t"] = close_up(l["t"]).replace("\x00", "")
     blocks = _blocks_from_pages(pages, first)
+    around = 0
+    if blocks and not any((p.get("cols") or 1) >= 3 for p in pages):       # a book, not a newspaper page
+        blocks, around = tidy_blocks(blocks)
     if not blocks:
         raise extract.LoadError("No print could be read on these pages." if ocr else "This PDF has no text in it.")
     how = "outline" if _outline_starts(blocks, outline or [], len(pages), need) else ""
@@ -619,6 +892,8 @@ def book_document(title, pages, outline=None, ocr=False, first=1, need=2):
     if removed:
         notes.append("Page numbers and the titles printed at the top or foot of each page are left out "
                      "(%d line%s)." % (removed, "" if removed == 1 else "s"))
+    if around:
+        notes.append("The figures along the sides of charts, chart credits and blank-page notices are left out (%d)." % around)
     if arts and paper:
         main = len([a for a in arts if a["title"] != OPENING and not a.get("box")])
         notes.append("This looks like a newspaper or magazine page: it was read column by column and split into %d "

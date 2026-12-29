@@ -134,13 +134,22 @@ async function pdfPages(file) {
 // first and last, as books.py expects.
 function readingOrder(items, vp, pics, look) {
   const W = vp.width, H = vp.height, segs = [];
+  let lastSeg = null;
   for (const it of items) {
+    // 29 Dec 2026: a space between two typefaces ("isbelowthe 200-day", with "below" in italics) comes as a piece of its
+    // own; it is kept on the word before it instead of being thrown away.
+    if (it.str && !it.str.trim() && it.transform && lastSeg && (it.width || 0) > lastSeg.h * 0.08
+      && Math.abs(vp.viewBox[3] - it.transform[5] - lastSeg.y1) < lastSeg.h * 0.4 && Math.abs(it.transform[4] - vp.viewBox[0] - lastSeg.x1) < lastSeg.h * 0.4) {
+      const q = lastSeg.parts[0]; if (!q.s.endsWith(" ")) q.s += " ";
+      continue;
+    }
     if (!it.str || !it.str.trim() || !it.transform) continue;
     const [a, b] = it.transform;
     if (Math.abs(b) > Math.abs(a) * 0.5) continue;                  // turned text in a margin
     const h = it.height || Math.abs(it.transform[3]) || 10;
     const x0 = it.transform[4] - vp.viewBox[0], y0 = vp.viewBox[3] - it.transform[5] - h;
-    segs.push({ x0, x1: x0 + (it.width || 0), y0, y1: y0 + h, h, font: it.fontName || "", parts: [{ x: x0, w: it.width || 0, s: it.str, f: it.fontName || "" }] });
+    lastSeg = { x0, x1: x0 + (it.width || 0), y0, y1: y0 + h, h, font: it.fontName || "", parts: [{ x: x0, w: it.width || 0, s: it.str, f: it.fontName || "" }] };
+    segs.push(lastSeg);
   }
   // the words of one line of one column become one piece; a gutter keeps two columns apart
   segs.sort((p, q) => p.y0 - q.y0 || p.x0 - q.x0);
@@ -237,8 +246,13 @@ function readingOrder(items, vp, pics, look) {
     if (out.length && out[out.length - 1] !== "") out.push("");
     for (const l of lines) {
       l.parts.sort((a, b) => a.x - b.x);
-      let s = "", end = null;
-      for (const q of l.parts) { if (end !== null && q.x - end > l.h * 0.25 && !s.endsWith(" ") && !q.s.startsWith(" ")) s += " "; s += q.s; end = q.x + q.w; }
+      let s = "", end = null, face = "";
+      for (const q of l.parts) {
+        // (a narrower gap is a space too where the typeface changes between two words)
+        const word = face !== q.f && /[A-Za-z,;:.!?”’)]$/.test(s) && /^[A-Za-z“‘(]/.test(q.s) ? 0.13 : 0.25;
+        if (end !== null && q.x - end > l.h * word && !s.endsWith(" ") && !q.s.startsWith(" ")) s += " ";
+        s += q.s; end = q.x + q.w; face = q.f;
+      }
       s = s.trim(); if (!s) continue;
       if (prev && l.y0 - (prev.y0 + prev.h) > prev.h * 0.9) out.push("");
       out.push(s); prev = l;

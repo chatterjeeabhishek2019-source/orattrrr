@@ -358,11 +358,19 @@ GEMINI_FILE2 = os.path.join(HERE, "gemini_key2.txt")     # the paid key, for the
 # It is not for a second free key: Google's terms forbid going round a limit, so a key Google counts as free rests.
 GEMINI_STEPS = (("gemini-3.8-flash-tts", 1), ("gemini-3.8-flash-tts", 2),
                 ("gemini-3.8-flash-lite-tts", 1), ("gemini-3.8-flash-lite-tts", 2),
-                ("gemini-3.1-flash-tts-preview", 1), ("gemini-2.5-flash-preview-tts", 1))   # (2.5 Pro has no free allowance)
+                ("gemini-3.1-flash-tts-preview", 1), ("gemini-3.1-flash-tts-preview", 2),      # 29 Dec 2026: the paid key too,
+                ("gemini-2.5-flash-preview-tts", 1), ("gemini-2.5-flash-preview-tts", 2))      # so Gemini reads throughout
 GEMINI_SHORT = {"gemini-3.8-flash-tts": "3.8 Flash", "gemini-3.8-flash-lite-tts": "3.8 Flash-Lite",
                 "gemini-3.1-flash-tts-preview": "3.1 Flash", "gemini-2.5-flash-preview-tts": "2.5 Flash"}
 GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent"
 GEMINI_TIMEOUT = 60                      # seconds; slower than this and the next voice reads (2.5 Flash is slow)
+# Several paragraphs in one request (29 Dec 2026). Google counts requests, not minutes: 10 a day for each voice on a free
+# key, 100 a day on a paid one (the user's own Rate Limit page, 29 Dec 2026). One request a paragraph used that up in minutes, and the standard voice
+# took over. Now the paragraphs that come next are read in the same breath, about two minutes at a time, and the sound is
+# cut back into paragraphs at the pauses between them (_paragraph_clips). Each is saved as a clip of its own, so the player, the
+# bookmarks and the replays know nothing of it.
+GROUP_CHARS, GROUP_LEAD, GROUP_MOST = 1800, 420, 12      # letters in one request; when the listener is waiting; paragraphs
+GROUP_TIMEOUT = 150
 GEMINI_NOTES = "n2"                      # change when the notes below change, so old clips are not reused
 GEMINI_LANGS = {
     "en": ("English", "en-IN", "educated Indian English, as spoken by a polished Indian radio or audiobook narrator. "
@@ -386,6 +394,9 @@ GEMINI_INDIAN = {("en", "female"): "en-in-storyteller-1", ("en", "male"): "en-in
 # (Google's Hindi library voices speak Awadhi, Bhojpuri, Haryanvi, Bundeli or Urdu, so Hindi keeps the chosen voice.)
 _gemini = {"rest": {}, "lock": threading.Lock(),    # step, or ("*", key) for a key itself -> (rest until, why)
            "misread": {},                            # (wording, language, voice) read wrongly twice -> not tried again until
+           "making": {},                             # (wording, language, voice) -> (who is having it read, since when)
+           "groups": {},                             # who -> the paragraphs of the request it is making
+           "ungroup": [0, 0.0],                      # groups that went wrong lately, and until when none is made
            "docs": {}}                               # document being read -> index of the step it reads with now
 # One voice per document (5 Dec 2026): a listener heard 3.8 Flash, then 3.1, then 3.8 again inside one article, because
 # a model rested for a minute and came back, and because saved clips of any model were played. Now a document keeps the
@@ -397,6 +408,20 @@ GEMINI_SLOTS = threading.BoundedSemaphore(2)
 
 class GeminiPass(Exception):
     """The expressive voice could not read this piece; the standard voice reads it instead."""
+
+
+class GeminiMisread(GeminiPass):
+    """Gemini read this piece, but not as it is written: it is tried again sentence by sentence."""
+
+
+def _gemini_wait(secs):
+    """Waiting for Google inside a reading. The web app swaps in its own: there the page must not stand still."""
+    time.sleep(secs)
+
+
+def _gemini_idle():
+    """Waiting until another request has read this paragraph along with its own."""
+    time.sleep(0.4)
 
 
 def gemini_key():
@@ -483,7 +508,8 @@ def gemini_state():
     secs = _usage_read().get("paidvoice:" + month(), 0)
     return {"key": bool(gemini_key() or gemini_key2()), "key2": bool(gemini_key2()), "on": expressive_on(),
             "resting": int(gemini_rest_info()[0]), "why": gemini_rest_info()[1],
-            "model": GEMINI_SHORT.get(step[0], "") if step else "", "paid": bool(step and step[1] == 2),
+            "model": GEMINI_SHORT.get(step[0], "") if step else "", "paid": bool(step and _is_paid(step[1])), "paid1": key1_paid(),
+            "credit": _rest_of(("*", 1))[1] == CREDIT_OUT if gemini_key() else False,
             "backup": bool(step and step != first and step[0] != GEMINI_STEPS[0][0]), "today": gemini_today(),
             "steps": [{"name": GEMINI_SHORT.get(st[0], st[0]), "key": st[1], "resting": int(_rest_of(st)[0]), "why": _rest_of(st)[1]}
                       for st in _open_steps()],
@@ -530,7 +556,27 @@ def _count_paid(what, secs):
             json.dump(data, f)
 
 
+def key1_paid():
+    """True when Google has shown that the first key's project has billing (its credit ran out, or a paid limit was met)."""
+    return bool(gemini_key()) and _usage_read().get("key1paid") == hashlib.sha1(gemini_key().encode("utf-8")).hexdigest()[:12]
+
+
+def _note_key1_paid():
+    if key1_paid() or not gemini_key():
+        return
+    with _usage_lock:
+        data = _usage_read()
+        data["key1paid"] = hashlib.sha1(gemini_key().encode("utf-8")).hexdigest()[:12]
+        with open(USAGE_FILE, "w") as f:
+            json.dump(data, f)
+
+
+def _is_paid(which):
+    return which == 2 or key1_paid()
+
+
 def _count_gemini(model, which=1, secs=0):
+    paid = _is_paid(which)
     with _usage_lock:
         try:
             with open(USAGE_FILE, "r") as f:
@@ -539,7 +585,7 @@ def _count_gemini(model, which=1, secs=0):
             data = {}
         for k in ("gemini:" + time.strftime("%Y-%m-%d"), "gemini:%s:%s" % (time.strftime("%Y-%m-%d"), model)):
             data[k] = int(data.get(k, 0)) + 1
-        if which == 2:                                # seconds of sound made with the paid key, for the estimate in Settings
+        if paid:                                      # seconds of sound made with a paid key, for the estimate in Settings
             data["paidvoice:" + month()] = round(data.get("paidvoice:" + month(), 0) + secs, 1)
         with open(USAGE_FILE, "w") as f:
             json.dump(data, f)
@@ -557,6 +603,22 @@ def gemini_prompt(text, lang):
             "irony and feeling of the text; dialogue gets the character it asks for.\n"
             "Pacing: %s\n\n"
             "## TRANSCRIPT\n%s") % (name, accent, pace_note, text)
+
+
+# 29 Dec 2026: a project on Google's prepaid plan answers 402 when its credit is used up, and then everything asked with
+# its key is refused, free models included. Orator used to pass over that in silence and read with the standard voice.
+CREDIT_OUT = "the credit on your Gemini key has run out; add credit in Google AI Studio, under Billing"
+CREDIT_OUT2 = "the credit on your second key has run out; add credit in Google AI Studio, under Billing"
+
+
+def _credit_out(status, msg):
+    return status == 402 or bool(re.search(r"prepay\w* credits?|credits are depleted", msg or "", re.I))
+
+
+def _rest_no_credit(which):
+    if which == 1:
+        _note_key1_paid()
+    _gemini_rest(("*", which), 600, CREDIT_OUT if which == 1 else CREDIT_OUT2)
 
 
 def _retry_seconds(info):
@@ -590,9 +652,15 @@ def _gemini_post(url, body, key, timeout):
         return 0, str(e)
 
 
+LONG_PAUSE = " <long pause>\n\n"           # 3.8's own mark for a pause (Google, "Speech generation")
+
+
 def _gemini_body(text, lang, speaker, model):
+    """text: one stretch, or a list of paragraphs to be read one after another with a long pause between them."""
+    several = list(text) if isinstance(text, (list, tuple)) else [text]
+    text = "\n\n".join(several)
     if is_38(model):
-        words = re.sub(r"\s{2,}", " ", re.sub(r"[<>|]", " ", text)) if re.search(r"[<>|]", text) else text     # its marks for sounds and overlaps
+        words = LONG_PAUSE.join(re.sub(r"\s{2,}", " ", re.sub(r"[<>|]", " ", t)).strip() if re.search(r"[<>|]", t) else t for t in several)   # its marks for sounds and overlaps
         part = {"text": words, "speech_metadata": {"style": GEMINI_STYLE.get(load_settings().get("pace"), GEMINI_STYLE["natural"])}}
     else:
         part = {"text": gemini_prompt(text, lang)}
@@ -611,7 +679,7 @@ def _ask_gemini(text, lang, speaker, step=GEMINI_STEPS[0]):
     body = _gemini_body(text, lang, speaker, model)
     for attempt in range(4):
         with GEMINI_SLOTS:
-            status, reply = _gemini_post(GEMINI_ENDPOINT % model, body, _key_of(step), GEMINI_TIMEOUT)
+            status, reply = _gemini_post(GEMINI_ENDPOINT % model, body, _key_of(step), GEMINI_TIMEOUT if isinstance(text, str) else GROUP_TIMEOUT)
         if status == 200:
             try:
                 data = json.loads(reply)
@@ -627,14 +695,18 @@ def _ask_gemini(text, lang, speaker, step=GEMINI_STEPS[0]):
         except Exception:
             info = {}
         msg = (info.get("error") or {}).get("message") or "HTTP %s" % status
-        if status == 429:
+        if _credit_out(status, msg):
+            _rest_no_credit(which)
+        elif status == 429:
             wait = _retry_seconds(info)
+            if which == 1 and _per_day(info) and "FreeTier" not in json.dumps(info) and "free_tier" not in msg:
+                _note_key1_paid()
             if which == 2 and "FreeTier" in json.dumps(info):
                 _gemini_rest(("*", 2), 6 * 3600, "Google counts your second key as a free one: switch on billing for its project")
             elif _per_day(info):
-                _gemini_rest(step, _until_pacific_midnight(), "today’s free Gemini allowance is used up" if which == 1 else "today’s limit on your paid key is used up")
+                _gemini_rest(step, _until_pacific_midnight(), "today’s free Gemini allowance is used up" if not _is_paid(which) else "today’s limit on your Gemini key is used up" if which == 1 else "today’s limit on your paid key is used up")
             elif attempt < 3 and (wait is None or wait <= 60):
-                time.sleep(min(wait if wait is not None else 10 * (attempt + 1), 60) + 0.5)
+                _gemini_wait(min(wait if wait is not None else 10 * (attempt + 1), 60) + 0.5)
                 continue                              # a per-minute limit: wait it out on the same voice
             else:
                 _gemini_rest(step, max(wait or 60, 60), "Gemini’s per-minute limit was reached")
@@ -666,10 +738,69 @@ def _ask_gemini(text, lang, speaker, step=GEMINI_STEPS[0]):
     return blob
 
 
-def _gemini_sane(pcm, text):
+def _gemini_sane(pcm, text, pauses=0):
     """Catch a reading that read its notes aloud (far too long) or dropped words (far too short)."""
     secs, chars = len(pcm) / (2.0 * RATE), len(text)
-    return chars / 30.0 <= secs <= chars / 7.0 + 4
+    return chars / 30.0 <= secs <= chars / 7.0 + 4 + 3 * pauses
+
+
+def _paragraph_clips(pcm, texts):
+    """One reading of several paragraphs, cut back into one clip for each, or None when it cannot be told where they end.
+    The reader was asked for a long pause between paragraphs, but does not always keep one, so a cut is chosen by how long
+    the pause is and by how well the paragraphs on both sides then fit their share of the letters. Whatever is chosen lies
+    in a silence and no sound is dropped or repeated, so heard one after another the clips are the reading as it was made."""
+    a = array.array("h")
+    a.frombytes(pcm[: len(pcm) // 2 * 2])
+    step = RATE // 100                                  # hundredths of a second
+    loud = [max(map(abs, a[i:i + step:8]), default=0) for i in range(0, len(a) - step + 1, step)]
+    if len(loud) < 50 * len(texts):
+        return None
+    floor = max(220, sorted(loud)[int(len(loud) * 0.95)] * 0.025)
+    gaps, since = [], None                              # (middle, length), in seconds
+    for i, x in enumerate(loud + [32767]):
+        if x < floor:
+            since = i if since is None else since
+        elif since is not None:
+            if i - since >= 18 and since > 0 and i < len(loud):
+                gaps.append(((since + i) / 200.0, (i - since) / 100.0))
+            since = None
+    need = len(texts) - 1
+    if len(gaps) < need:
+        return None
+    total, quiet = len(loud) / 100.0, sum(sorted((g[1] for g in gaps), reverse=True)[:need])
+    size = [len(t) + 6.0 for t in texts]
+    rate = max(0.1, total - quiet) / sum(size)
+
+    def misfit(k, start, end):                          # how badly paragraph k fits between two cuts
+        want, got = size[k] * rate, (end[0] - end[1] / 2) - (start[0] + start[1] / 2)
+        if got < 0.15 or got > want * 2.2 + 2.5 or got < want * 0.4 - 0.6:
+            return None
+        return ((got - want) / (0.18 * want + 0.7)) ** 2
+
+    first, last = (0.0, 0.0), (total, 0.0)
+    best = {-1: (0.0, [])}                              # the cut chosen last -> (cost so far, all cuts)
+    for k in range(need):
+        now = {}
+        for j, g in enumerate(gaps):
+            for i, (cost, cuts) in best.items():
+                if i >= j:
+                    continue
+                m = misfit(k, first if i < 0 else gaps[i], g)
+                if m is None:
+                    continue
+                c = cost + m - 4.0 * min(g[1], 1.6)     # a long pause says "a paragraph ends here"
+                if j not in now or c < now[j][0]:
+                    now[j] = (c, cuts + [j])
+        best = now
+    ends = []
+    for i, (cost, cuts) in best.items():
+        m = misfit(need, gaps[i], last)
+        if m is not None:
+            ends.append((cost + m, cuts))
+    if not ends:
+        return None
+    at = [0] + [int(gaps[j][0] * RATE) for j in min(ends)[1]] + [len(a)]
+    return [a[at[k]:at[k + 1]].tobytes() for k in range(len(texts))]
 
 
 # Listening back (22 Dec 2026). A reading with figures, or of a translation, is written down again by a light Gemini model
@@ -714,11 +845,13 @@ def _heard(pcm, but=None):
             except (KeyError, IndexError, TypeError, AttributeError):
                 text = ""
             if text:
-                if step[1] == 2:
+                if _is_paid(step[1]):
                     _count_paid("paidcheck", len(a) / float(RATE))
                 return text, step[0]
             continue
-        if status == 429:
+        if _credit_out(status, (info.get("error") or {}).get("message") if isinstance(info.get("error"), dict) else ""):
+            _rest_no_credit(step[1])
+        elif status == 429:
             _gemini_rest(step, _until_pacific_midnight() if _per_day(info) else min(max(_retry_seconds(info) or 60, 20), 600), LISTEN_WHY)
         elif status in (401, 403):
             _gemini_rest(step, 6 * 3600, LISTEN_WHY)
@@ -729,6 +862,9 @@ def _heard(pcm, but=None):
     return None, ""
 
 
+_PAUSE_SAID = re.compile("long pause|ल[ॉोौ]न?्?[नं]?ग पॉ?[जज़]|লং পজ", re.I)
+
+
 def _misread(pcm, text, lang):
     """"" when the reading says the text, why not, or None when nobody could listen. A listener can mishear too
     ("fortieth" as "forty-eighth"), so before a reading is refused a second model listens: neither is shown the text, so
@@ -737,11 +873,43 @@ def _misread(pcm, text, lang):
     if heard is None:
         return None
     wrong = listen.misfit(text, heard, lang)
+    if _PAUSE_SAID.search(heard) and not _PAUSE_SAID.search(text):      # the mark between paragraphs was read out
+        return "words added"
     if wrong:
         again, _ = _heard(pcm, but=who)
         if again is not None and not listen.misfit(text, again, lang):
             return ""
     return wrong
+
+
+def check_keys():
+    """In plain words, whether Google accepts each Gemini key just now. One word is asked of a small model, and every voice
+    may try again."""
+    out = []
+    with _gemini["lock"]:
+        _gemini["rest"].clear()
+    for name, key, which in (("Your Gemini key", gemini_key(), 1), ("Your second key", gemini_key2(), 2)):
+        if not key:
+            continue
+        status, text = 0, ""
+        for model in ("gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-flash-latest"):
+            status, text = _gemini_post(GEMINI_ENDPOINT % model, json.dumps({"contents": [{"parts": [{"text": "Say yes."}]}]}).encode("utf-8"), key, 20)
+            if status not in (0, 404, 500, 503):
+                break
+        try:
+            msg = json.loads(text)["error"]["message"]
+        except (ValueError, KeyError, TypeError):
+            msg = ""
+        if _credit_out(status, msg):
+            _rest_no_credit(which)
+            out.append(name + " is on Google’s pay-in-advance plan and its credit has run out, so Google refuses everything, the free allowance included. Add credit in Google AI Studio, under Billing.")
+        elif status in (200, 429):
+            out.append(name + " works." + (" It is a paid key." if _is_paid(which) else ""))
+        elif not status:
+            out.append("Google could not be reached. Check your connection.")
+        else:
+            out.append(name + " was not accepted. Google said: " + (msg or "HTTP %s" % status)[:160])
+    return out or ["No Gemini key is saved."]
 
 
 def _gemini_path(model, text, lang, speaker):
@@ -750,28 +918,161 @@ def _gemini_path(model, text, lang, speaker):
     return os.path.join(CACHE_DIR, hashlib.sha1(tag.encode("utf-8")).hexdigest() + ".pcm")
 
 
-def gemini_clip(text, lang, speaker, doc=None, check=None):
-    """The expressive reading of one stretch, cached on disk like every clip. doc: the document being read (see
-    _gemini["docs"]): it is read by one model throughout, from the main model down, never back up. Without doc: from
-    the main model, else from the first back-up that is not resting. Raises GeminiPass when none can read it.
-    check: "must" (figures: used only if a listener confirms every one), "may" (a translation: listened to when a listener
-    is free), or None (by its length alone)."""
-    with _gemini["lock"]:
-        floor = _gemini["docs"].get(doc, 0) if doc else 0
-    steps = GEMINI_STEPS[floor:]
-    models = list(dict.fromkeys(m for m, _ in (steps[:1] if doc else GEMINI_STEPS)))
+def _saved(models, text, lang, speaker):
     for model in models:
         try:
             with open(_gemini_path(model, text, lang, speaker), "rb") as f:
                 return f.read()                 # a saved reading plays even while the voice is resting
         except OSError:
             pass
+    return None
+
+
+def _save_clip(model, text, lang, speaker, pcm):
+    path = _gemini_path(model, text, lang, speaker)
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    tmp = "%s.%d.tmp" % (path, threading.get_ident())
+    with open(tmp, "wb") as f:
+        f.write(pcm)
+    os.replace(tmp, path)
+
+
+def _me():
+    return getattr(_tl, "req", None) or threading.get_ident()
+
+
+def _claimed(key):
+    """True while another request is having this paragraph read (with its own, or by itself)."""
+    who, since = _gemini["making"].get(key, (None, 0))
+    return who is not None and who != _me() and time.time() - since < 2 * GROUP_TIMEOUT
+
+
+def _release():
+    with _gemini["lock"]:
+        me = _me()
+        _gemini["groups"].pop(me, None)
+        for k in [k for k, v in _gemini["making"].items() if v[0] == me]:
+            del _gemini["making"][k]
+
+
+def _group(text, lang, speaker, check, models, more, limit):
+    """[(wording, check)] to be read in one request: this paragraph and those that come next, as far as they fit."""
+    kept = _gemini["groups"].get(_me())
+    if kept and kept[0][0] == text:                     # (the web app comes back here after each answer from Google)
+        return kept
+    group, size = [(text, check)], len(text)
+    if more and size < limit and _gemini["ungroup"][1] <= time.time():
+        ears = bool(_listeners())
+        for wording, its_lang, its_check in more():
+            key = (wording, lang, speaker)
+            if (its_lang != lang or size + len(wording) > limit or len(group) >= GROUP_MOST or (its_check == "must" and not ears)
+                    or _claimed(key) or _gemini["misread"].get(key, 0) > time.time() or _saved(models, wording, lang, speaker) is not None):
+                break
+            if any(wording == g[0] for g in group):     # the same words twice: one clip serves both
+                break
+            group.append((wording, its_check))
+            size += len(wording)
+    with _gemini["lock"]:
+        _gemini["groups"][_me()] = group
+        for wording, _ in group:
+            _gemini["making"][(wording, lang, speaker)] = (_me(), time.time())
+    return group
+
+
+def _group_went_wrong():
+    n = _gemini["ungroup"]
+    n[0] += 1
+    if n[0] >= 3:                                       # it does not work just now: one paragraph at a time, as before
+        n[0], n[1] = 0, time.time() + 3 * 3600
+
+
+def _read_group(group, lang, speaker, steps):
+    """{wording: clip} for the paragraphs of a group that were read rightly, and the step that read them; or ({}, None).
+    The whole reading is listened to when a listener is free, and always where there are figures."""
+    texts = [g[0] for g in group]
+    for step in steps:
+        if not _key_of(step) or _rest_of(step)[0]:
+            continue
+        try:
+            got = trim(_ask_gemini(texts, lang, speaker, step))
+        except GeminiPass:
+            continue
+        clips = _paragraph_clips(got, texts) if _gemini_sane(got, " ".join(texts), len(texts)) else None
+        if not clips:
+            _group_went_wrong()
+            return {}, None
+        wrong = _misread(got, " ".join(texts), lang)
+        if wrong and "words" in wrong:                  # something said that is not there, or left out: none of it is used
+            _group_went_wrong()
+            return {}, None
+        good = {}
+        for (wording, check), clip in zip(group, clips):
+            if check == "must" and wrong != "":         # a figure somewhere was not heard as written: each is listened to
+                if wrong is None or _misread(trim(clip), wording, lang) != "":
+                    continue
+            good[wording] = trim(clip)
+        _gemini["ungroup"][0] = 0
+        return good, step
+    return {}, None
+
+
+def _keep_model(doc, step):
+    if doc:
+        with _gemini["lock"]:
+            docs = _gemini["docs"]
+            docs[doc] = max(docs.get(doc, 0), GEMINI_STEPS.index(step))
+            for old in list(docs)[:-50]:        # remember a few recent documents, no more
+                docs.pop(old, None)
+
+
+def gemini_clip(text, lang, speaker, doc=None, check=None, more=None, limit=GROUP_CHARS):
+    """The expressive reading of one stretch, cached on disk like every clip. doc: the document being read (see
+    _gemini["docs"]): it is read by one model throughout, from the main model down, never back up. Without doc: from
+    the main model, else from the first back-up that is not resting. Raises GeminiPass when none can read it.
+    check: "must" (figures: used only if a listener confirms every one), "may" (a translation: listened to when a listener
+    is free), or None (by its length alone).
+    more: gives the paragraphs that come next, [(wording, language, check)], to be read in the same request (see _group)."""
+    while True:
+        with _gemini["lock"]:
+            floor = _gemini["docs"].get(doc, 0) if doc else 0
+        steps = GEMINI_STEPS[floor:]
+        models = list(dict.fromkeys(m for m, _ in (steps[:1] if doc else GEMINI_STEPS)))
+        pcm = _saved(models, text, lang, speaker)
+        if pcm is not None:
+            _release()
+            return pcm
+        if not _claimed((text, lang, speaker)):
+            break
+        _gemini_idle()                              # it is being read together with the paragraph before it
+    try:
+        made = _make_clip(text, lang, speaker, doc, check, more, limit, steps, models)
+    except Exception:
+        _release()
+        raise
+    _release()                                      # (not when the web app only stops to ask Google: it comes back)
+    return made
+
+
+def _make_clip(text, lang, speaker, doc, check, more, limit, steps, models):
     if _gemini["misread"].get((text, lang, speaker), 0) > time.time():
-        raise GeminiPass("misread before")
+        raise GeminiMisread("misread before")
     if check == "must" and not _listeners():
         _tl.why = LISTEN_WHY
         raise GeminiPass(LISTEN_WHY)
-    pcm, path, used = None, None, None
+    group = _group(text, lang, speaker, check, models, more, limit)
+    if len(group) > 1:
+        good, used = _read_group(group, lang, speaker, steps)
+        for wording, clip in good.items():
+            _save_clip(used[0], wording, lang, speaker, clip)
+        if good:
+            _keep_model(doc, used)
+            if text in good:
+                return good[text]
+        with _gemini["lock"]:                           # from here on this paragraph alone
+            _gemini["groups"][_me()] = group[:1]
+            for wording, _ in group[1:]:
+                _gemini["making"].pop((wording, lang, speaker), None)
+    pcm, used = None, None
     unfit, misread = set(), 0
     for step in steps:
         if not _key_of(step) or _rest_of(step)[0] or step[0] in unfit:
@@ -790,10 +1091,10 @@ def gemini_clip(text, lang, speaker, doc=None, check=None):
                 raise GeminiPass(LISTEN_WHY)
             if wrong:
                 misread += 1
-                if misread == 2:                # two wrong readings: the standard voice, without paying again on a replay
+                if misread == 2:                # two wrong readings: sentence by sentence, without paying again on a replay
                     break
                 continue
-        pcm, path, used = got, _gemini_path(step[0], text, lang, speaker), step
+        pcm, used = got, step
         break
     if pcm is None:
         if misread:
@@ -801,19 +1102,32 @@ def gemini_clip(text, lang, speaker, doc=None, check=None):
                 if len(_gemini["misread"]) > 300:
                     _gemini["misread"].clear()
                 _gemini["misread"][(text, lang, speaker)] = time.time() + 6 * 3600
+            raise GeminiMisread("misread")
         raise GeminiPass("no Gemini voice could read it")
-    if doc and not misread and not unfit:       # one misread paragraph does not change the voice of the rest
-        with _gemini["lock"]:
-            docs = _gemini["docs"]
-            docs[doc] = max(docs.get(doc, 0), GEMINI_STEPS.index(used))
-            for old in list(docs)[:-50]:        # remember a few recent documents, no more
-                docs.pop(old, None)
-    os.makedirs(CACHE_DIR, exist_ok=True)
-    tmp = "%s.%d.tmp" % (path, threading.get_ident())
-    with open(tmp, "wb") as f:
-        f.write(pcm)
-    os.replace(tmp, path)
+    if not misread and not unfit:               # one misread paragraph does not change the voice of the rest
+        _keep_model(doc, used)
+    _save_clip(used[0], text, lang, speaker, pcm)
     return pcm
+
+
+def _by_sentence(wording, lang, speaker, doc):
+    """A paragraph Gemini read wrongly twice, sentence by sentence (29 Dec 2026): only a sentence it still cannot read
+    rightly goes to the standard voice, where before the whole paragraph did."""
+    parts = [p for p in _END.split(wording) if p.strip()]
+    step = gemini_step()
+    if not 2 <= len(parts) <= (8 if step and _is_paid(step[1]) else 3):      # a free key has 10 requests a day to spend
+        raise GeminiPass("misread")
+    out, own = [], 0
+    for part in parts:
+        try:
+            pcm = gemini_clip(part, lang, speaker, doc, "must")
+            own += 1
+        except GeminiPass:
+            pcm = trim(pcm_from_wav(assemble([("clip", "markup", director.pause_marks(part), lang, "cloud")], speaker)))
+        out.append(pcm)
+    if not own:
+        raise GeminiPass("misread")
+    return silence(260).join(out)
 
 
 _YEAR = re.compile(r"(?<!\d)(1\d{3}|20\d{2})(?!\d)")
@@ -1299,11 +1613,13 @@ def _brain_message(e):
             "not_installed": "The Claude program was not found on this Mac."}.get(code, code)
 
 
-def read_aloud(text, privacy, speaker, use_brain=False, translate=None, rate=1.0, announce=None, session=None):
+def read_aloud(text, privacy, speaker, use_brain=False, translate=None, rate=1.0, announce=None, session=None, ahead=None, waiting=False):
+    """ahead: the paragraphs that come next ({"text"} or {"sentences"}, and "announce"), which the expressive voice may read in
+    the same request. waiting: the listener is waiting for this one now, so the request is kept short."""
     _tl.mult = clamp_rate(rate)
     _tl.session = str(session)[:64] if session else None
     try:
-        return _read_aloud(text, privacy, speaker, use_brain, translate, announce)
+        return _read_aloud(text, privacy, speaker, use_brain, translate, announce, ahead, waiting)
     finally:
         _tl.mult = 1.0
 
@@ -1319,7 +1635,8 @@ def check_language(translate, privacy):
         raise SpeakError("%s needs Cloud mode." % brain.TR_LANGS[translate][1])
 
 
-def _read_aloud(text, privacy, speaker, use_brain=False, translate=None, announce=None):
+def _wording(text, privacy, use_brain, translate, announce):
+    """(plan for the standard voice, (wording, language, check) for the expressive one, or None if it cannot read this)."""
     if isinstance(text, (list, tuple)):
         text = [t.strip() for t in text if isinstance(t, str) and t.strip()]
         if not translate:
@@ -1328,11 +1645,6 @@ def _read_aloud(text, privacy, speaker, use_brain=False, translate=None, announc
         text = (text or "").strip()
     if not text:
         raise SpeakError("Nothing to read.")
-    if privacy not in ("private", "masked", "cloud"):
-        raise SpeakError("Choose how this document should be read first.")
-    if speaker not in FEMALE + MALE:
-        raise SpeakError("Unknown voice.")
-    check_language(translate, privacy)
     voice_texts = []
     plan = reading_plan(text, privacy, use_brain, translate or None, voice_texts)
     announced = ""
@@ -1341,27 +1653,57 @@ def _read_aloud(text, privacy, speaker, use_brain=False, translate=None, announc
         words = director.announce(announce, code)
         plan = [("clip", "text", words, code, "cloud"), ("gap", 450)] + plan
         announced = words
+    if privacy != "cloud" or not voice_texts or not all(voice_texts) or not {v[1] for v in voice_texts} <= set(GEMINI_LANGS):
+        return plan, None
+    sizes = {}
+    for words, lang, _ in voice_texts:
+        sizes[lang] = sizes.get(lang, 0) + len(words)
+    lang = max(sizes, key=sizes.get)                    # a Hindi line quoted in an English paragraph: read in one breath
+    wording = ""
+    for i, (words, _, gap) in enumerate(voice_texts):
+        words = re.sub(r"\s*\[pause[^\]]*\]\s*", " ", words).strip()
+        wording += words + ("" if i + 1 == len(voice_texts) else "\n\n" if gap >= LINE_GAP else " ")
+    if announced:
+        wording = announced + "\n\n" + wording
+    if not re.search(r"\w", wording):
+        return plan, None
+    check = "must" if has_figures(text if isinstance(text, str) else " ".join(text)) else "may" if translate else None
+    return plan, (listen.as_words(wording, lang), lang, check)
+
+
+def _read_aloud(text, privacy, speaker, use_brain=False, translate=None, announce=None, ahead=None, waiting=False):
+    if privacy not in ("private", "masked", "cloud"):
+        raise SpeakError("Choose how this document should be read first.")
+    if speaker not in FEMALE + MALE:
+        raise SpeakError("Unknown voice.")
+    check_language(translate, privacy)
+    plan, spoken = _wording(text, privacy, use_brain, translate, announce)
     _tl.voice, _tl.why = "standard", ""
-    if privacy == "cloud" and expressive_on():
-        langs = {v[1] for v in voice_texts if v}
-        if voice_texts and all(voice_texts) and len(langs) == 1 and langs <= set(GEMINI_LANGS):
-            wording = ""
-            for i, (words, _, gap) in enumerate(voice_texts):
-                words = re.sub(r"\s*\[pause[^\]]*\]\s*", " ", words).strip()
-                wording += words + ("" if i + 1 == len(voice_texts) else "\n\n" if gap >= LINE_GAP else " ")
-            lang = langs.pop()
-            if announced:
-                wording = announced + "\n\n" + wording
-            wording = listen.as_words(wording, lang)
-            check = "must" if has_figures(text if isinstance(text, str) else " ".join(text)) else "may" if translate else None
+
+    def more():
+        for u in (ahead or [])[:GROUP_MOST]:
             try:
-                pcm = gemini_clip(wording, lang, speaker, getattr(_tl, "session", None), check)
-                _tl.voice = "expressive"
-                return wav_bytes(silence(120) + pcm + silence(200))
-            except GeminiPass:
-                if gemini_resting():
-                    _tl.why = gemini_rest_info()[1]
-                _tl.voice = "resting" if _tl.why else "standard"
+                got = _wording(u.get("sentences") if translate else u.get("text") or u.get("sentences"), privacy, use_brain, translate, u.get("announce"))[1]
+            except (SpeakError, AttributeError, TypeError):      # not translated yet, or nothing in it
+                return
+            if not got:
+                return
+            yield got
+
+    if spoken and expressive_on():
+        wording, lang, check = spoken
+        doc = getattr(_tl, "session", None)
+        try:
+            try:
+                pcm = gemini_clip(wording, lang, speaker, doc, check, more if ahead else None, GROUP_LEAD if waiting else GROUP_CHARS)
+            except GeminiMisread:
+                pcm = _by_sentence(wording, lang, speaker, doc)
+            _tl.voice, _tl.why = "expressive", ""
+            return wav_bytes(silence(120) + pcm + silence(200))
+        except GeminiPass:
+            if gemini_resting():
+                _tl.why = gemini_rest_info()[1]
+            _tl.voice = "resting" if _tl.why else "standard"
     return assemble(plan, speaker)
 
 
@@ -1489,7 +1831,9 @@ def download_audio(units, privacy, speaker, use_brain=False, cues=None, music_ga
             progress(i, len(units))
         try:
             pcm = pcm_from_wav(read_aloud(unit_words(u), privacy, speaker, use_brain, translate, u.get("rate") or 1.0,
-                                          u.get("announce"), session))      # one voice for the whole file
+                                          u.get("announce"), session,       # one voice for the whole file
+                                          [{"text" if isinstance(w, str) else "sentences": w, "announce": x.get("announce")}
+                                           for x in units[i + 1:i + 1 + GROUP_MOST] for w in [unit_words(x)]]))
         except SpeakError as e:
             words = unit_words(u)
             begins = re.sub(r"\s+", " ", words if isinstance(words, str) else " ".join(words)).strip()
@@ -2200,7 +2544,7 @@ class Handler(BaseHTTPRequestHandler):
             if not file:
                 return self._send(404, {"error": "No such track"})
             with open(file, "rb") as f:
-                return self._send(200, f.read(), "audio/mpeg")
+                return self._send(200, f.read(), "audio/mp4" if file.endswith(".m4a") else "audio/mpeg")
         if path in ("/api/translate-status", "/api/download-status"):
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             jobs = TRANSLATE_JOBS if path == "/api/translate-status" else DOWNLOAD_JOBS
@@ -2364,7 +2708,8 @@ class Handler(BaseHTTPRequestHandler):
                 words = data.get("sentences") if isinstance(data.get("sentences"), list) else data.get("text")
                 audio = read_aloud(words, data.get("privacy"), data.get("speaker"), bool(data.get("brain")),
                                    data.get("translate") or None, data.get("rate") or 1.0, data.get("announce"),
-                                   data.get("session"))
+                                   data.get("session"), data.get("ahead") if isinstance(data.get("ahead"), list) else None,
+                                   bool(data.get("waiting")))
             except SpeakError as e:
                 return self._send(400, {"error": str(e), "code": e.code})
             except Exception as e:
@@ -2373,6 +2718,8 @@ class Handler(BaseHTTPRequestHandler):
             if note["X-Orattrrr-Voice"] == "resting":
                 note["X-Orattrrr-Why"] = urllib.parse.quote(getattr(_tl, "why", "") or gemini_rest_info()[1])
             return self._send(200, audio, "audio/wav", note)
+        if self.path == "/api/gemini-check":
+            return self._send(200, {"lines": check_keys()})
         if self.path == "/api/key":
             key = (data.get("key") or "").strip()
             if len(key) < 20 or " " in key:

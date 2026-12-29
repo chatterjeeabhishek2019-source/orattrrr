@@ -9,7 +9,7 @@
    playing and freeze it, and then nothing more is made. While a document opens, or is translated or proofread, nothing
    plays at all, so it was frozen at once.
 
-   Now a second, separate player plays a 20-second sound too low to hear (the same 40 Hz hum, about -56 dB), looped,
+   Now a second, separate player plays a 10-second sound too low to hear (the same 40 Hz hum, about -56 dB), looped,
    the whole time a reading is under way or the engine is working. To the phone, the app is playing all along. It stops
    as soon as nothing is read and nothing is being made.
 
@@ -25,6 +25,13 @@ let lines = [];
 try { lines = JSON.parse(localStorage.getItem(LOGKEY) || "[]"); } catch (e) { lines = []; }
 let saveTimer = null;
 function note(what) {
+  // 29 Dec 2026: a stretch of ordinary player lines is kept to its last six, so an hour's listening no longer pushes out
+  // the lines that matter (the music stopped, another app took the sound, Google refused).
+  if (/^player (waiting|pause|play|playing|ended|stalled|suspend)\b/.test(what)) {
+    let n = 0;
+    for (let k = lines.length - 1; k >= 0 && lines[k].includes(" player "); k--) n++;
+    if (n >= 6) lines.splice(lines.length - n, 1);
+  }
   const d = new Date();
   lines.push(d.toTimeString().slice(0, 8) + (document.hidden ? " [away] " : " ") + what);
   if (lines.length > 400) lines = lines.slice(-400);
@@ -39,18 +46,10 @@ document.addEventListener("resume", () => note("woken up again"));
 window.addEventListener("pagehide", () => { try { localStorage.setItem(LOGKEY, JSON.stringify(lines)); } catch (e) {} });
 
 // ------------------------------------------------------------------ the long quiet sound
-function humWav(ms) {
-  const rate = 8000, frames = Math.round(rate * ms / 1000), buf = new ArrayBuffer(44 + frames * 2), v = new DataView(buf);
-  const w = (o, t) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
-  w(0, "RIFF"); v.setUint32(4, 36 + frames * 2, true); w(8, "WAVE"); w(12, "fmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true);
-  v.setUint16(22, 1, true); v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
-  w(36, "data"); v.setUint32(40, frames * 2, true);
-  for (let i = 0; i < frames; i++) v.setInt16(44 + i * 2, Math.round(52 * Math.sin(2 * Math.PI * 40 * i / rate)), true);
-  return URL.createObjectURL(new Blob([buf], { type: "audio/wav" }));
-}
-const anchor = new Audio(humWav(20000));          // 20 s = 800 whole cycles of 40 Hz, so the loop has no click
+const anchor = new Audio(webHum(10000));           // 10 s (it must be over 5) = 400 whole cycles of 40 Hz, so the loop has no click
 anchor.loop = true; anchor.preload = "auto"; anchor.id = "webAnchor";
 window.webAnchor = anchor;
+window.webNote = note;                              // reader.html: what became of the music
 
 const busy = () => (typeof WEB.busy === "function" ? WEB.busy() : 0);
 const waiting = () => (typeof window.webWaits === "function" ? window.webWaits() : 0);

@@ -93,16 +93,37 @@ function brightWav(buf, name) {
   }
   return null;
 }
-if (typeof window === "undefined" || !window.document) { globalThis.brightWav = brightWav; return; }      // the sound test
+// 29 Dec 2026: the clip in two equal channels, like the music and the quiet sounds. Chrome gives mono and stereo sounds an
+// output each; with one kind only, the voice always goes out at the full rate of the one output (see webHum).
+function twoChannels(buf) {
+  const v = new DataView(buf); let pos = 12, rate = 0;
+  if (v.byteLength < 46 || v.getUint32(0) !== 0x52494646) return null;
+  while (pos + 8 <= v.byteLength) {
+    const id = v.getUint32(pos), size = v.getUint32(pos + 4, true);
+    if (id === 0x666d7420) { if (v.getUint16(pos + 8, true) !== 1 || v.getUint16(pos + 10, true) !== 1 || v.getUint16(pos + 22, true) !== 16) return null; rate = v.getUint32(pos + 12, true); }
+    else if (id === 0x64617461) {
+      if (!rate) return null;
+      const n = Math.floor(Math.min(size, v.byteLength - pos - 8) / 2), out = new ArrayBuffer(44 + n * 4), w = new DataView(out);
+      [[0, 0x52494646], [8, 0x57415645], [12, 0x666d7420], [36, 0x64617461]].forEach(([o, x]) => w.setUint32(o, x));
+      w.setUint32(4, 36 + n * 4, true); w.setUint32(16, 16, true); w.setUint16(20, 1, true); w.setUint16(22, 2, true); w.setUint32(24, rate, true);
+      w.setUint32(28, rate * 4, true); w.setUint16(32, 4, true); w.setUint16(34, 16, true); w.setUint32(40, n * 4, true);
+      const from = new Int16Array(buf.slice(pos + 8, pos + 8 + n * 2)), to = new Int16Array(out, 44);
+      for (let i = 0; i < n; i++) to[2 * i] = to[2 * i + 1] = from[i];
+      return out;
+    }
+    pos += 8 + size + (size & 1);
+  }
+  return null;
+}
+if (typeof window === "undefined" || !window.document) { globalThis.brightWav = brightWav; globalThis.twoChannels = twoChannels; return; }      // the sound test
 
 // ------------------------------------------------------------------ in the app
 // Only the last few brightened clips are kept (it takes a moment to make one again); the one playing is never dropped.
 const made = new Map(), KEEP = 6;
 function toned(url) {
-  if (tone === "off") return Promise.resolve(url);
   const name = tone, k = name + "|" + url;
   if (made.has(k)) { const p = made.get(k); made.delete(k); made.set(k, p); return p; }
-  const p = fetch(url).then((r) => r.arrayBuffer()).then((b) => { const out = brightWav(b, name); return out ? URL.createObjectURL(new Blob([out], { type: "audio/wav" })) : url; })
+  const p = fetch(url).then((r) => r.arrayBuffer()).then((b) => { const out = twoChannels((TONES[name] && brightWav(b, name)) || b); return out ? URL.createObjectURL(new Blob([out], { type: "audio/wav" })) : url; })
     .catch(() => url);                              // never lose a paragraph for its tone
   made.set(k, p);
   for (const [old, q] of made) {

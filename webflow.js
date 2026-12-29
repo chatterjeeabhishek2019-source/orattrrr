@@ -9,22 +9,8 @@
 // waits, the player now plays a sound too low to hear (a 40 Hz hum at about -56 dB: below what a phone's speaker can
 // make, and far below hearing at that pitch), so the phone keeps the page running. The pauses between paragraphs carry
 // the same hum, so a browser never sees the page fall silent.
-function humWav(ms) {
-  const rate = 8000, frames = Math.max(80, Math.round(rate * ms / 1000)), buf = new ArrayBuffer(44 + frames * 2), v = new DataView(buf);
-  const w = (o, t) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
-  w(0, "RIFF"); v.setUint32(4, 36 + frames * 2, true); w(8, "WAVE"); w(12, "fmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true);
-  v.setUint16(22, 1, true); v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
-  w(36, "data"); v.setUint32(40, frames * 2, true);
-  for (let i = 0; i < frames; i++) v.setInt16(44 + i * 2, Math.round(52 * Math.sin(2 * Math.PI * 40 * i / rate)), true);
-  return URL.createObjectURL(new Blob([buf], { type: "audio/wav" }));
-}
-const KEEP = humWav(2000);                         // 2 s, looped: exactly 80 cycles, so the loop has no click
-const hums = new Map();
-quietUrl = function (ms) {                         // eslint-disable-line no-global-assign
-  const n = Math.max(1, Math.round(ms / 10)) * 10;
-  if (!hums.has(n)) hums.set(n, humWav(n));
-  return hums.get(n);
-};
+// (webHum, in the page: 48 kHz stereo since 29 Dec 2026, so the voice is never squeezed to a telephone's rate)
+const KEEP = webHum(2000);                         // 2 s, looped: exactly 80 cycles, so the loop has no click
 const waits = new Set();                           // why the page is waiting: "clip", "translate"
 const onKeep = () => player.src === KEEP;
 function keepAwake(why) {
@@ -55,14 +41,16 @@ setInterval(() => {                                // never left humming once no
 // ------------------------------------------------------------------ the whole reading made ahead
 // The page used to make the next four parts ahead. A locked phone gives a page little time, so now every part still to
 // come (up to about 40 minutes of it) is made, nearest first, two at a time, as soon as the reading starts.
-const AHEAD = 40;
+// 29 Dec 2026: no more than about ten minutes of it. A paid voice is paid for when it is made, heard or not.
+const AHEAD = 40, AHEAD_CHARS = 9000;
 let inFlight = 0;
 const failedKeys = new Set();
 window.webAhead = function () {
   if (qpos < 0 || !doc || !flat[queue[qpos]]) return;           // the page was left while a part was being made
   while (inFlight < 2) {
     let next = -1;
-    for (let k = qpos + 1; k < Math.min(queue.length, qpos + 1 + AHEAD); k++) {
+    for (let k = qpos + 1, chars = 0; k < Math.min(queue.length, qpos + 1 + AHEAD) && chars < AHEAD_CHARS; k++) {
+      chars += flat[queue[k]].text.length;
       const key = audioKey(queue[k]);
       if (!audioCache.has(key) && !failedKeys.has(key)) { next = queue[k]; break; }
     }

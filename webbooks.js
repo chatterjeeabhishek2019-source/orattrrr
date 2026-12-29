@@ -428,7 +428,7 @@ async function signaturePcm(kind) {
 }
 const trackPcm = {};
 function musicPcm(id) {
-  if (!trackPcm[id]) trackPcm[id] = fetch("music/" + id + ".mp3").then((r) => { if (!r.ok) throw new Error("music"); return r.arrayBuffer(); }).then(decodeTo);
+  if (!trackPcm[id]) trackPcm[id] = fetch("music/" + id + ".m4a").then((r) => { if (!r.ok) throw new Error("music"); return r.arrayBuffer(); }).then(decodeTo);
   return trackPcm[id];
 }
 

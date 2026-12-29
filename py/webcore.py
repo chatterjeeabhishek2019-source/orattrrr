@@ -156,9 +156,9 @@ TEST_VOICE = False                                 # only ever switched on for a
 LOG = []                                           # test mode: what would have been sent
 
 
-def _tone(text):
+def _tone(text, most=12.0):
     """The stand-in voice for testing: a soft hum, about as long as the words would take. Nothing is sent anywhere."""
-    n = int(server.RATE * min(12.0, max(0.5, 0.062 * len(re.sub(r"<[^>]+>", "", text)))))
+    n = int(server.RATE * min(most, max(0.5, 0.062 * len(re.sub(r"<[^>]+>", "", text)))))
     ramp = server.RATE // 20
     a = array.array("h", (int(2200 * math.sin(2 * math.pi * 196 * i / server.RATE) * min(1.0, i / ramp, (n - i) / ramp))
                           for i in range(n)))
@@ -240,14 +240,24 @@ def _gemini_voice_post(url, body, key, timeout):
         asked = json.loads(body.decode("utf-8"))
         if "inlineData" in asked["contents"][0]["parts"][0]:        # the listener writes down what was last read
             LOG.append({"geminiListen": url.split("/models/")[-1].split(":")[0]})
-            return 200, json.dumps({"candidates": [{"content": {"parts": [{"text": _gemini_voice_post.last}]}}]})
+            long = len(asked["contents"][0]["parts"][0]["inlineData"]["data"]) * 0.75 / server.RATE      # seconds (12 kHz, 2 bytes)
+            heard = min(_gemini_voice_post.said, key=lambda x: abs(x[0] - long))[1] if _gemini_voice_post.said else ""
+            return 200, json.dumps({"candidates": [{"content": {"parts": [{"text": heard}]}}]})
         words = asked["contents"][0]["parts"][0]["text"].split("## TRANSCRIPT", 1)[-1]
-        _gemini_voice_post.last = words
+        parts = [p.strip() for p in words.split("<long pause>")]
         LOG.append({"geminiVoice": url.split("/models/")[-1].split(":")[0], "second": bool(key) and key == server.gemini_key2()})
-        hum = base64.b64decode(_tone(words)["audioContent"])
-        n = (len(hum) - 44) // 2
-        a = array.array("h", (int(2200 * math.sin(2 * math.pi * 294 * i / server.RATE) * min(1.0, i / 1200, (n - i) / 1200))
-                              for i in range(n)))
+        a = array.array("h")
+        for part in parts:                         # a hum for each paragraph, and a silence between them, as the real voice keeps
+            hum = base64.b64decode(_tone(part, 60.0)["audioContent"])
+            n = (len(hum) - 44) // 2
+            _gemini_voice_post.said.append((n / server.RATE, part))
+            if a:
+                a.extend([0] * int(server.RATE * 0.9))
+            a.extend(int(2200 * math.sin(2 * math.pi * 294 * i / server.RATE) * min(1.0, i / 1200, (n - i) / 1200)) for i in range(n))
+        if len(parts) > 1:
+            _gemini_voice_post.said.append((len(a) / server.RATE, " ".join(parts)))
+        del _gemini_voice_post.said[:-200]
+        LOG[-1]["paragraphs"] = len(parts)
         out = io.BytesIO()
         with wave.open(out, "wb") as w:
             w.setnchannels(1)
@@ -269,8 +279,78 @@ def _gemini_voice_post(url, body, key, timeout):
         return 0, str(e)
 
 
-_gemini_voice_post.last = ""
-server._gemini_post = _gemini_voice_post
+_gemini_voice_post.said = []                       # (seconds, words): what the stand-in read, for the stand-in listener
+
+
+# 29 Dec 2026: the voice is asked by the worker, not from inside the engine. A reading of two minutes can take Google most of
+# a minute, and while the engine waited for it nothing else in the app moved. Now the engine stops (VoicePending) with what
+# is to be asked, the worker asks (two readings side by side), and the same call is made again and finds the answer. All
+# answers a call has had are kept until it is done, in the order it asked, so each pass takes the same path.
+class VoicePending(BaseException):
+    def __init__(self, want):
+        BaseException.__init__(self, "waiting for the voice")
+        self.want = want
+
+
+_calls = {}                                        # id of a call -> {"got": {tag: answer}, "used": set()}
+_call = [None, None]                               # the call being answered now, and how often each question was put
+
+
+def _voice_question(what, make):
+    """The answer to a question put before in this call, else stop and have the worker put it. -> (answer, first time)"""
+    mine, seen = _calls[_call[0]], _call[1]
+    seen[what] = seen.get(what, 0) + 1
+    tag = "%s/%d" % (what, seen[what])
+    if tag not in mine["got"]:
+        raise VoicePending(dict(make(), tag=tag))
+    first = tag not in mine["used"]
+    mine["used"].add(tag)
+    return mine["got"][tag], first
+
+
+_first_time = [True]                               # the answer just used is new: only then is it counted in the usage
+
+
+def _voice_from_worker(url, body, key, timeout):
+    if _call[0] is None:                           # a sound file, a sample: asked from here, as before
+        _first_time[0] = True
+        return _gemini_voice_post(url, body, key, timeout)
+    what = hashlib.sha1(url.encode("utf-8") + key.encode("utf-8") + body).hexdigest()
+    got, _first_time[0] = _voice_question(what, lambda: {"url": url, "key": key, "body": body.decode("utf-8"), "timeout": timeout})
+    return got
+
+
+def _wait_in_worker(secs):
+    if _call[0] is None:
+        return server.time.sleep(secs)
+    _voice_question("wait", lambda: {"wait": secs})
+
+
+def _idle_in_worker():
+    if _call[0] is None:
+        return server.time.sleep(0.4)
+    raise VoicePending({"wait": 0.4, "idle": True, "tag": ""})
+
+
+def voice_answer(call, tag, status, text):
+    """What the worker got (or that it has waited): kept for the call, which is now made again."""
+    if tag and call in _calls:
+        _calls[call]["got"][tag] = (int(status), text or "")
+
+
+def voice_done(call):
+    _calls.pop(call, None)
+
+
+def test_voice(url, body):                         # test mode: a stand-in for Google's answer
+    return json.dumps(_gemini_voice_post(url, body.encode("utf-8"), "", 0))
+
+
+server._gemini_post = _voice_from_worker
+server._gemini_wait, server._gemini_idle = _wait_in_worker, _idle_in_worker
+_count_gemini, _count_paid = server._count_gemini, server._count_paid
+server._count_gemini = lambda *a, **k: _count_gemini(*a, **k) if _first_time[0] else None
+server._count_paid = lambda *a, **k: _count_paid(*a, **k) if _first_time[0] else None
 server.gemini_key = lambda: gemini_key() or ("test-voice-needs-no-key" if TEST_VOICE else "")
 _mac_read_key = server.read_key
 server.read_key = lambda: _mac_read_key() or ("test-voice-needs-no-key" if TEST_VOICE else "")
@@ -718,6 +798,8 @@ def gemini_key():
 
 def explain_gemini(code, msg):
     low = (msg or "").lower()
+    if server._credit_out(code, msg):
+        return "The credit on your Gemini key has run out, so Google refuses it. Add credit in Google AI Studio, under Billing."
     if code in (400, 401, 403) and ("api key" in low or "permission" in low or "not valid" in low):
         return "Gemini did not accept your Gemini key (Settings)."
     if code == 429:
@@ -2195,6 +2277,9 @@ def _web_routes(method, path, headers, data):
             pass
         server._gemini["rest"].clear()
         return _reply(200, {"ok": True})
+    if path == "/api/gemini-check":
+        _forget_spent()                            # the models for photos and translations may be asked again too
+        return _reply(200, {"lines": ["This is the test voice: nothing was asked."] if TEST_VOICE else server.check_keys()})
     if path == "/api/key-forget":
         try:
             os.remove(server.KEY_FILE)
@@ -2280,12 +2365,22 @@ def handle(method, full_path, headers_json, body):
     if path == "/api/stitch" and (gemini_key() or TEST_VOICE):
         data = _plan_with_rules(data)
     _defer_reads[1] = _defer_reads[0] and headers.get("X-Read-Here") != "1"
+    call = headers.get("X-Voice-Call") if path == "/api/read" and _defer_reads[1] else None
+    _call[0], _call[1] = call, {}
+    server._tl.req = call
+    if call:
+        if len(_calls) > 40:
+            _calls.pop(next(iter(_calls)))
+        _calls.setdefault(call, {"got": {}, "used": set()})
     try:
         return _handle(method, full_path, path, headers, data)
+    except VoicePending as e:                      # the worker asks for the voice, then calls again
+        return 202, json.dumps({"Content-Type": "application/json", "X-Gemini-Voice": "1"}), json.dumps(e.want, ensure_ascii=False).encode("utf-8")
     except ReadPending as e:                       # the worker asks Gemini for this page's reading, then calls again
         return 202, json.dumps({"Content-Type": "application/json", "X-Gemini-Read": "1"}), e.request.encode("utf-8")
     finally:
         _defer_reads[1] = False
+        _call[0] = None
 
 
 def _handle(method, full_path, path, headers, data):

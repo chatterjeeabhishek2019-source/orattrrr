@@ -39,9 +39,18 @@ OPENERS = {"n": "In", "s": "As", "t": "It", "f": "If", "he": "The", "hen": "When
 _proper = None
 
 
+# Names the mending of glued words ("Weget" -> "We get") took apart, because the word list lacks them: "Indians" was read
+# as "In dians" (found on the web 16 Dec 2026, mended here 27 Dec 2026).
+_WHOLE = set("""indians andeans andover andreas andrias andries asas ascella ashas assamites asus ather atreides formica
+hebrews hecate hehe hein hereford herefords hesiod incan incas ingram ingrams isander isis isoldes onan shean shekinah
+shemite shemites sherani sheranis thea thebans theodore theodores theos tobias weis""".split())
+
+
 def _is_word(token):
     """An ordinary word, a name, or a proper noun such as Italian or Indian."""
     global _proper
+    if token[:1].isupper() and token.lower() in _WHOLE:
+        return True
     if _proper is None:
         _proper = set()
         for path in ("/usr/share/dict/words", "/usr/share/dict/propernames"):

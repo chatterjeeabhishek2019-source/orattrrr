@@ -40,7 +40,7 @@ async function paintGem() {
     $("forgetGem").disabled = !s.hasGemini;
     const ex = s.expressive || {}, rate = Date.now() < Date.UTC(2027, 0, 1) ? 0.81 : 1.62;       // Google's price for an hour of 3.8 Flash speech
     $("gem2State").textContent = !ex.key2 ? "No second key." : "A second key is saved in this browser." + (ex.why2 ? " It is not reading now: " + ex.why2 + "." : "")
-      + " This month it has read about " + (ex.paidMinutes || 0) + " minutes here, roughly $" + ((ex.paidMinutes || 0) / 60 * rate).toFixed(2) + ".";
+      + " This month it has read about " + (ex.paidMinutes || 0) + " minutes here, roughly ₹" + Math.round((ex.paidMinutes || 0) / 60 * rate * 92.4 * 1.18).toLocaleString("en-IN") + " with tax.";
     $("forgetGem2").disabled = !ex.key2;
   } catch (e) {}
 }

@@ -9,6 +9,7 @@ import os
 import re
 import statistics
 import subprocess
+import sys
 import urllib.error
 import urllib.request
 from html.parser import HTMLParser
@@ -78,7 +79,7 @@ def sentences(paragraph):
         piece = piece.strip()
         if not piece:
             continue
-        if out and ABBREV_END.search(out[-1]):
+        if out and (ABBREV_END.search(out[-1]) or re.fullmatch(r"\(?\d{1,2}[.)]", out[-1])):    # "1." belongs to its item
             out[-1] += " " + piece
         else:
             out.append(piece)
@@ -500,12 +501,102 @@ def _straighten(path, pages):
     return best[2], what
 
 
+def _books():
+    """books.py, the web app's reader of books: the copy the build keeps with the Mac app, else the original."""
+    import importlib.util
+    here = os.path.dirname(os.path.abspath(__file__))
+    for path in (os.path.join(here, "orator", "py", "books.py"), os.path.join(os.path.dirname(here), "web", "src", "books.py")):
+        if os.path.exists(path):
+            spec = importlib.util.spec_from_file_location("orator_books", path)
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules.setdefault("extract", sys.modules[__name__])
+            spec.loader.exec_module(mod)
+            return mod
+    return None
+
+
+def _in_columns(lines, width):
+    """Is this page set in columns (a newspaper, a journal)? Then PDFKit's own order is trusted, not the lines' places."""
+    wide = [l for l in lines if l["w"] > width * 0.15]
+    beside = sum(1 for l in wide if any(m is not l and abs(m["y"] - l["y"]) < l["h"] * 0.5
+                                        and (m["x"] > l["x"] + l["w"] or l["x"] > m["x"] + m["w"]) for m in wide))
+    return len(wide) >= 8 and beside > len(wide) * 0.3
+
+
+def load_book(path, title):
+    """29 Dec 2026: a PDF of text, read as the web app reads a book: without the title printed at the top of every page
+    (it was read aloud on nearly 300 pages of the user's book), split into its chapters. Entirely on this Mac.
+    None when it is not such a PDF: scans and pages in columns are read as before."""
+    r = subprocess.run(["osascript", "-l", "JavaScript", HELPER, "--book", path], capture_output=True, timeout=900)
+    if r.returncode != 0:
+        return None
+    got = json.loads(r.stdout.decode("utf-8") or "null")
+    pages = (got or {}).get("pages") or []
+    texts = [p for p in pages if not p.get("scan") and sum(len(l["t"]) for l in p["lines"]) >= 25]
+    if len(pages) < 2 or len(texts) < len(pages) * 0.7 or sum(_in_columns(p["lines"], p["w"]) for p in texts) > len(texts) * 0.15:
+        return None
+    books = _books()
+    if not books:
+        return None
+    for p in pages:
+        p["lines"].sort(key=lambda l: (round(l["y"] + l["h"]), l["x"]))
+    doc = books.book_document(title, pages, got.get("outline") or [])
+    if doc.get("articles"):                          # the copyright page, contents and index: after the chapters, not before
+        arts, order = doc["articles"], []
+        order = [k for k, a in enumerate(arts) if not a.get("extra")] + [k for k, a in enumerate(arts) if a.get("extra")]
+        paras = []
+        for new, k in enumerate(order):
+            paras += [dict(p, article=new) for p in doc["paras"] if p.get("article") == k]
+        doc["paras"], doc["articles"] = paras, [arts[k] for k in order]
+        doc["notes"] = [n.replace("are listed but not read unless ticked", "come after the chapters")
+                         .replace("is listed but not read unless ticked", "comes after the chapters") for n in doc["notes"]]
+    scans = sum(1 for p in pages if p.get("scan"))
+    if scans:
+        doc["notes"].append("%d page%s held a picture instead of text and %s read with on-Mac text recognition."
+                            % (scans, "" if scans == 1 else "s", "was" if scans == 1 else "were"))
+    return doc
+
+
+def _running_lines(pages):
+    """The same words at the top or foot of three pages or more: a running head, left out (pages in columns, and any PDF
+    that is not read as a book)."""
+    if len(pages) < 4:
+        return
+    key = lambda t: re.sub(r"[^\w#]+", "", re.sub(r"\d+", "#", t.lower()))
+    ends = []
+    for p in pages:
+        lines = [l for l in p["text"].split("\n")]
+        real = [i for i, l in enumerate(lines) if l.strip()]
+        ends.append((lines, real[:1], real[-2:]))
+    seen = {}
+    for lines, top, foot in ends:
+        for where, idx in (("t", top), ("f", foot)):
+            for k in {key(lines[i]) for i in idx}:
+                seen[(where, k)] = seen.get((where, k), 0) + 1
+    for p, (lines, top, foot) in zip(pages, ends):
+        if p.get("ocr"):
+            continue
+        drop = {i for where, idx in (("t", top), ("f", foot)) for i in idx
+                if len(lines[i].strip()) <= 90 and seen[(where, key(lines[i]))] >= 3}
+        if drop:
+            p["text"] = "\n".join(l for i, l in enumerate(lines) if i not in drop)
+
+
 def load_file(path, name):
     ext = os.path.splitext(name)[1].lower()
     title = os.path.splitext(os.path.basename(name))[0]
     notes = []
     if ext in PDF_LIKE:
+        if ext not in IMAGE_LIKE:
+            try:
+                book = load_book(path, title)
+            except Exception:
+                book = None                          # read the older way instead
+            if book:
+                return book
         pages = _ocr(path)
+        if ext not in IMAGE_LIKE:
+            _running_lines(pages)
         if ext in IMAGE_LIKE and len(pages) == 1:
             pages, turned = _straighten(path, pages)
             if turned:

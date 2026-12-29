@@ -2,9 +2,9 @@
  "tracks": [
   {
    "id": "light_acoustic",
-   "file": "light_acoustic.mp3",
-   "rms": 0.1984,
-   "seconds": 87.9,
+   "file": "light_acoustic.m4a",
+   "rms": 0.1807,
+   "seconds": 65.7,
    "style": "Light acoustic: plucked strings, nylon guitar, marimba, brushed percussion. Warm, curious, understated.",
    "fits": "family and home, gentle human-interest stories, culture features, gardens, anything light with no closer match",
    "tags": [
@@ -23,9 +23,9 @@
   },
   {
    "id": "modern_minimal",
-   "file": "modern_minimal.mp3",
-   "rms": 0.188,
-   "seconds": 86.9,
+   "file": "modern_minimal.m4a",
+   "rms": 0.1555,
+   "seconds": 45.0,
    "style": "Modern minimal: soft felt piano, a subtle low pulse, airy synth texture. Thoughtful, clean, contemporary, quietly intriguing.",
    "fits": "design, architecture, craft and making, ideas and analysis, profiles of designers and makers",
    "tags": [
@@ -49,9 +49,9 @@
   },
   {
    "id": "cafe_jazz",
-   "file": "cafe_jazz.mp3",
-   "rms": 0.194,
-   "seconds": 89.1,
+   "file": "cafe_jazz.m4a",
+   "rms": 0.1988,
+   "seconds": 67.2,
    "style": "Relaxed cafe jazz: upright bass, muted Rhodes, brushed drums, vibraphone. Warm, sophisticated, easy evening mood.",
    "fits": "city life, arts and culture, nightlife, theatre, urban features",
    "tags": [
@@ -74,9 +74,9 @@
   },
   {
    "id": "intimate_piano",
-   "file": "intimate_piano.mp3",
-   "rms": 0.1922,
-   "seconds": 89.2,
+   "file": "intimate_piano.m4a",
+   "rms": 0.237,
+   "seconds": 42.0,
    "style": "Intimate piano and cello: solo felt piano, warm cello, soft sustained strings. Tender, reflective, spacious.",
    "fits": "personal essays and memoir, grief and loss, family stories, reflections, obituaries and tributes written warmly, letters, quiet human moments",
    "tags": [
@@ -105,9 +105,9 @@
   },
   {
    "id": "indian_folk",
-   "file": "indian_folk.mp3",
-   "rms": 0.1917,
-   "seconds": 67.6,
+   "file": "indian_folk.m4a",
+   "rms": 0.1618,
+   "seconds": 45.7,
    "style": "Gentle Indian folk and classical: bansuri flute, tanpura drone, soft tabla and frame drum, acoustic guitar. Warm, heartfelt, rooted.",
    "fits": "pieces whose own subject is Indian cultural tradition: folk and classical music, rituals, festivals, regional crafts and heritage told from inside India. Not for a story merely connected to India (colonial trade, imports, a foreign setting), and not for light or modern topics; scriptural and epic storytelling (Mahabharata, Ramayana, Puranas, sacred stories and their dilemmas)",
    "tags": [
@@ -145,9 +145,9 @@
   },
   {
    "id": "upbeat_bright",
-   "file": "upbeat_bright.mp3",
-   "rms": 0.192,
-   "seconds": 85.2,
+   "file": "upbeat_bright.m4a",
+   "rms": 0.1571,
+   "seconds": 48.0,
    "style": "Bright upbeat feel-good: clean electric guitar, handclaps, ukulele, bouncy drums, glockenspiel. Joyful, playful, light.",
    "fits": "celebration, festivals, launches, fun lifestyle and trends, good-news stories",
    "tags": [
@@ -168,9 +168,9 @@
   },
   {
    "id": "tense_pulse",
-   "file": "tense_pulse.mp3",
-   "rms": 0.1908,
-   "seconds": 86.7,
+   "file": "tense_pulse.m4a",
+   "rms": 0.1841,
+   "seconds": 56.0,
    "style": "Tense minimal pulse: low synth bass, sparse ticking percussion, dark strings, rising tension. Serious, focused, restrained.",
    "fits": "investigations, inquiries and probes, scams and fraud, security and surveillance, whistleblowing, power and money; never for gruesome or tragic news",
    "tags": [
@@ -196,9 +196,9 @@
   },
   {
    "id": "hopeful_strings",
-   "file": "hopeful_strings.mp3",
-   "rms": 0.1864,
-   "seconds": 87.0,
+   "file": "hopeful_strings.m4a",
+   "rms": 0.1894,
+   "seconds": 64.0,
    "style": "Warm hopeful strings: gentle piano, acoustic guitar, building strings, light shaker. Optimistic, human, sincere.",
    "fits": "human-interest stories, social change and community work, education, health breakthroughs, inspiring people",
    "tags": [
@@ -222,9 +222,9 @@
   },
   {
    "id": "dreamy_ambient",
-   "file": "dreamy_ambient.mp3",
-   "rms": 0.1887,
-   "seconds": 85.3,
+   "file": "dreamy_ambient.m4a",
+   "rms": 0.2085,
+   "seconds": 65.6,
    "style": "Dreamy ambient: evolving soft pads, glassy bell tones, harp-like arpeggios, very slow. Curious, spacious, airy.",
    "fits": "science and discovery, space, nature and environment, explanatory features",
    "tags": [
@@ -246,9 +246,9 @@
   },
   {
    "id": "business_pulse",
-   "file": "business_pulse.mp3",
-   "seconds": 89.3,
-   "rms": 0.1692,
+   "file": "business_pulse.m4a",
+   "seconds": 57.6,
+   "rms": 0.1738,
    "style": "Business: felt-piano ostinato, plucked synth, warm bass, light electronic beat. Confident, polished, forward-moving.",
    "fits": "business news: companies, deals and mergers, results and earnings, startups and founders, investors, brands and retail, corporate leaders",
    "tags": [
@@ -286,9 +286,9 @@
   },
   {
    "id": "economy_markets",
-   "file": "economy_markets.mp3",
-   "seconds": 86.3,
-   "rms": 0.162,
+   "file": "economy_markets.m4a",
+   "seconds": 66.7,
+   "rms": 0.1659,
    "style": "Economy and markets: ticking percussion, marimba and pizzicato pattern, soft pad, low cello. Precise, curious, measured.",
    "fits": "the economy and markets: shares and indices, inflation, interest rates, the budget and taxes, the rupee, banking, trade, growth figures",
    "tags": [
@@ -332,9 +332,9 @@
   },
   {
    "id": "politics_newsroom",
-   "file": "politics_newsroom.mp3",
-   "seconds": 87.0,
-   "rms": 0.1736,
+   "file": "politics_newsroom.m4a",
+   "seconds": 48.0,
+   "rms": 0.1795,
    "style": "Politics: low strings, soft timpani pulse, solemn piano motif, restrained brass. Authoritative, neutral, weighty but not dark.",
    "fits": "politics: elections and campaigns, parties and leaders, parliament and assemblies, ministers, cabinet decisions, bills and policy debates",
    "tags": [
@@ -382,9 +382,9 @@
   },
   {
    "id": "world_affairs",
-   "file": "world_affairs.mp3",
-   "seconds": 86.5,
-   "rms": 0.1724,
+   "file": "world_affairs.m4a",
+   "seconds": 42.0,
+   "rms": 0.2007,
    "style": "World affairs: orchestral strings, frame drum and hand percussion, plaintive woodwind, wide pads. Serious, expansive, international.",
    "fits": "international affairs: diplomacy, summits and treaties, foreign policy, relations between countries, sanctions, global institutions",
    "tags": [
@@ -423,9 +423,9 @@
   },
   {
    "id": "sports_drive",
-   "file": "sports_drive.mp3",
-   "seconds": 88.7,
-   "rms": 0.173,
+   "file": "sports_drive.m4a",
+   "seconds": 76.0,
+   "rms": 0.1735,
    "style": "Sport, match day: driving rock drums, punchy electric guitar, brass stabs, stadium claps. Pumped, competitive.",
    "fits": "sport as it happens: match reports and previews, cricket, football, hockey, tennis, the IPL, leagues and tournaments, teams and players",
    "tags": [
@@ -466,9 +466,9 @@
   },
   {
    "id": "sports_glory",
-   "file": "sports_glory.mp3",
-   "seconds": 90.2,
-   "rms": 0.163,
+   "file": "sports_glory.m4a",
+   "seconds": 56.7,
+   "rms": 0.1601,
    "style": "Sport, the big moment: building strings, heroic horns, taiko drums, piano. Triumphant, emotional, rising.",
    "fits": "sporting triumphs and athletes' stories: champions, medals, records, comebacks, finals, Olympics, careers and retirements",
    "tags": [
@@ -503,9 +503,9 @@
   },
   {
    "id": "tech_future",
-   "file": "tech_future.mp3",
-   "seconds": 85.2,
-   "rms": 0.181,
+   "file": "tech_future.m4a",
+   "seconds": 48.0,
+   "rms": 0.2272,
    "style": "Technology: crisp electronic arpeggios, light glitch percussion, pulsing synth bass, airy pads. Sleek, innovative.",
    "fits": "technology: AI, software and apps, phones and gadgets, chips, the internet, cybersecurity, tech companies and the future of tech",
    "tags": [
@@ -550,9 +550,9 @@
   },
   {
    "id": "bollywood_buzz",
-   "file": "bollywood_buzz.mp3",
-   "seconds": 89.4,
-   "rms": 0.171,
+   "file": "bollywood_buzz.m4a",
+   "seconds": 43.4,
+   "rms": 0.1778,
    "style": "Entertainment: dholak and tabla groove, funk bass, electric sitar, handclaps, retro synth. Glamorous, playful.",
    "fits": "entertainment: Bollywood and Indian cinema, OTT shows, film releases and trailers, the box office, stars and celebrities",
    "tags": [
@@ -586,11 +586,11 @@
   },
   {
    "id": "steady_savings",
-   "file": "steady_savings.mp3",
+   "file": "steady_savings.m4a",
    "name": "Steady Savings",
    "genre": "money",
-   "seconds": 150.2,
-   "rms": 0.1782,
+   "seconds": 106.5,
+   "rms": 0.1848,
    "style": "Personal money: warm electric piano, fingerpicked guitar, light shaker. Reassuring, clear, sensible.",
    "fits": "personal finance: saving, budgeting, pensions and provident fund, insurance, home loans, tax returns, mutual funds for ordinary savers",
    "tags": [
@@ -645,11 +645,11 @@
   },
   {
    "id": "clear_head",
-   "file": "clear_head.mp3",
+   "file": "clear_head.m4a",
    "name": "Clear Head",
    "genre": "money",
-   "seconds": 148.4,
-   "rms": 0.1699,
+   "seconds": 116.2,
+   "rms": 0.1786,
    "style": "Personal money: light marimba, muted guitar, calm brushed beat. Clear-headed, friendly, tidy.",
    "fits": "personal finance explained: what a rule means for you, how to choose between products, money habits, planning and retirement",
    "tags": [
@@ -704,11 +704,11 @@
   },
   {
    "id": "big_idea",
-   "file": "big_idea.mp3",
+   "file": "big_idea.m4a",
    "name": "Big Idea",
    "genre": "marketing",
-   "seconds": 146.6,
-   "rms": 0.169,
+   "seconds": 100.6,
+   "rms": 0.172,
    "style": "Marketing: finger snaps, funky bass, bright keys, tight light drums. Witty, inventive, playful.",
    "fits": "advertising and marketing: campaigns, creative ideas, agencies, slogans, social media, consumers",
    "tags": [
@@ -752,11 +752,11 @@
   },
   {
    "id": "brand_story",
-   "file": "brand_story.mp3",
+   "file": "brand_story.m4a",
    "name": "Brand Story",
    "genre": "marketing",
-   "seconds": 148.9,
-   "rms": 0.1821,
+   "seconds": 69.8,
+   "rms": 0.2207,
    "style": "Marketing: stylish downtempo electronic, soft synth plucks, glowing pads. Polished, modern, aspirational.",
    "fits": "how brands are built: brand histories, positioning, rebrands, marketers and strategy",
    "tags": [
@@ -800,11 +800,11 @@
   },
   {
    "id": "slow_sunday",
-   "file": "slow_sunday.mp3",
+   "file": "slow_sunday.m4a",
    "name": "Slow Sunday",
    "genre": "lifestyle",
-   "seconds": 146.8,
-   "rms": 0.168,
+   "seconds": 95.2,
+   "rms": 0.1769,
    "style": "Lifestyle: soft guitar, mellow vibraphone, warm keys, unhurried brushed groove. Cosy, sunlit, relaxed.",
    "fits": "lifestyle: home life, habits, wellness, relationships, weekends, slow living",
    "tags": [
@@ -848,11 +848,11 @@
   },
   {
    "id": "good_living",
-   "file": "good_living.mp3",
+   "file": "good_living.m4a",
    "name": "Good Living",
    "genre": "lifestyle",
-   "seconds": 146.1,
-   "rms": 0.1791,
+   "seconds": 116.9,
+   "rms": 0.1875,
    "style": "Lifestyle: breezy bossa nova, nylon guitar, upright bass, flugelhorn. Elegant, tasteful, bright.",
    "fits": "style and good living: fashion, beauty, interiors, luxury, shopping, parties",
    "tags": [
@@ -896,11 +896,11 @@
   },
   {
    "id": "spice_market",
-   "file": "spice_market.mp3",
+   "file": "spice_market.m4a",
    "name": "Spice Market",
    "genre": "food",
-   "seconds": 147.6,
-   "rms": 0.1731,
+   "seconds": 108.6,
+   "rms": 0.183,
    "style": "Food, Indian: light tabla, plucked strings, mandolin, hand percussion. Lively, warm, appetising.",
    "fits": "Indian and Asian food: street food, home cooking, spices, regional dishes, sweets, markets",
    "tags": [
@@ -982,11 +982,11 @@
   },
   {
    "id": "long_lunch",
-   "file": "long_lunch.mp3",
+   "file": "long_lunch.m4a",
    "name": "Long Lunch",
    "genre": "food",
-   "seconds": 150.4,
-   "rms": 0.1846,
+   "seconds": 115.2,
+   "rms": 0.1888,
    "style": "Food, bistro: soft accordion, acoustic guitar, brushed drums, upright bass. Convivial, leisurely, charming.",
    "fits": "restaurants and dining: chefs, menus, wine, European food, cafes, baking, long meals",
    "tags": [
@@ -1065,11 +1065,11 @@
   },
   {
    "id": "open_road",
-   "file": "open_road.mp3",
+   "file": "open_road.m4a",
    "name": "Open Road",
    "genre": "travel",
-   "seconds": 149.0,
-   "rms": 0.1759,
+   "seconds": 127.8,
+   "rms": 0.1785,
    "style": "Travel: strummed guitar, easy drums, slide guitar, tambourine. Free, sunny, forward-moving.",
    "fits": "journeys: road trips, trains, drives, treks, weekend breaks",
    "tags": [
@@ -1135,11 +1135,11 @@
   },
   {
    "id": "far_shores",
-   "file": "far_shores.mp3",
+   "file": "far_shores.m4a",
    "name": "Far Shores",
    "genre": "travel",
-   "seconds": 146.2,
-   "rms": 0.1805,
+   "seconds": 108.0,
+   "rms": 0.2023,
    "style": "Travel: soft hand drums, wooden flute, wide airy pads, plucked strings. Wondering, spacious, adventurous.",
    "fits": "distant places: islands, deserts, mountains, old cities, monasteries, wildlife",
    "tags": [
@@ -1203,11 +1203,11 @@
   },
   {
    "id": "reading_room",
-   "file": "reading_room.mp3",
+   "file": "reading_room.m4a",
    "name": "Reading Room",
    "genre": "books",
-   "seconds": 148.5,
-   "rms": 0.1757,
+   "seconds": 108.0,
+   "rms": 0.1913,
    "style": "Books: gentle piano, warm clarinet, soft pizzicato strings. Literary, thoughtful, cosy.",
    "fits": "books: reviews, authors, publishing, literature, libraries, essays about reading",
    "tags": [
@@ -1262,11 +1262,11 @@
   },
   {
    "id": "turning_pages",
-   "file": "turning_pages.mp3",
+   "file": "turning_pages.m4a",
    "name": "Turning Pages",
    "genre": "books",
-   "seconds": 147.1,
-   "rms": 0.1775,
+   "seconds": 110.8,
+   "rms": 0.1835,
    "style": "Books: harp, soft sustained strings, celesta, light cello. Imaginative, softly mysterious.",
    "fits": "fiction and storytelling: novels, stories, poetry, writers at work, fantasy and mystery",
    "tags": [
@@ -1321,11 +1321,11 @@
   },
   {
    "id": "closing_bell",
-   "file": "closing_bell.mp3",
+   "file": "closing_bell.m4a",
    "name": "Closing Bell",
    "genre": "finance",
-   "seconds": 147.6,
-   "rms": 0.1678,
+   "seconds": 110.9,
+   "rms": 0.179,
    "style": "Finance: cool late-evening jazz piano trio, walking bass, soft ride cymbal. Composed, shrewd.",
    "fits": "finance and markets: shares, funds, investors' views, banks, money managers",
    "tags": [
@@ -1351,11 +1351,11 @@
   },
   {
    "id": "boardroom",
-   "file": "boardroom.mp3",
+   "file": "boardroom.m4a",
    "name": "Boardroom",
    "genre": "business",
-   "seconds": 148.7,
-   "rms": 0.1721,
+   "seconds": 96.0,
+   "rms": 0.1821,
    "style": "Business: confident staccato strings, crisp beat, warm piano chords. Decisive, purposeful, premium.",
    "fits": "business developments: deals, strategy, expansion, leaders, family businesses, competition",
    "tags": [
@@ -1377,11 +1377,11 @@
   },
   {
    "id": "quiet_machines",
-   "file": "quiet_machines.mp3",
+   "file": "quiet_machines.m4a",
    "name": "Quiet Machines",
    "genre": "tech",
-   "seconds": 146.3,
-   "rms": 0.1748,
+   "seconds": 123.8,
+   "rms": 0.1863,
    "style": "Technology: warm slow analog synths, soft sequenced pulse, mellow sub bass. Reflective, humane, quietly futuristic.",
    "fits": "thoughtful technology pieces: AI and people, how things work, the internet and society, inventors",
    "tags": [
@@ -1404,11 +1404,11 @@
   },
   {
    "id": "back_channel",
-   "file": "back_channel.mp3",
+   "file": "back_channel.m4a",
    "name": "Back Channel",
    "genre": "world",
-   "seconds": 145.7,
-   "rms": 0.1645,
+   "seconds": 112.0,
+   "rms": 0.1747,
    "style": "Foreign policy: sparse piano, low sustained strings, soft muted pulse. Quiet intrigue, restrained, watchful.",
    "fits": "foreign policy: diplomacy, talks, strategy between powers, alliances, trade between countries",
    "tags": [

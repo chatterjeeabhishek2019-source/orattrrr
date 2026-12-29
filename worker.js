@@ -49,13 +49,19 @@ function photoKit() {
 }
 
 function answer(msg, here) {
-  const result = core.handle(msg.method, msg.path, JSON.stringify(Object.assign({}, msg.headers || {}, here ? { "X-Read-Here": "1" } : {})), new Uint8Array(msg.body || new ArrayBuffer(0)));
+  const result = core.handle(msg.method, msg.path, JSON.stringify(Object.assign({}, msg.headers || {}, here ? { "X-Read-Here": "1" } : {}, msg.path === "/api/read" ? { "X-Voice-Call": "c" + msg.id } : {})), new Uint8Array(msg.body || new ArrayBuffer(0)));
   const status = result.get(0), headers = JSON.parse(result.get(1)), bytes = result.get(2);
   if (status === 202 && headers["X-Gemini-Read"]) {      // the page needs Gemini's reading first: nothing is sent yet
     const read = JSON.parse(new TextDecoder().decode(bytes.toJs()));
     bytes.destroy(); result.destroy();
     return { read };
   }
+  if (status === 202 && headers["X-Gemini-Voice"]) {     // the voice must be asked first (29 Dec 2026)
+    const voice = JSON.parse(new TextDecoder().decode(bytes.toJs()));
+    bytes.destroy(); result.destroy();
+    return { voice };
+  }
+  if (msg.path === "/api/read") core.voice_done("c" + msg.id);
   const body = bytes.toJs().slice().buffer;
   const marking = msg.path === "/api/marked" && status === 200 ? JSON.parse(new TextDecoder().decode(body)).job : null;
   bytes.destroy(); result.destroy();
@@ -214,6 +220,19 @@ async function readPage(r) {
   else got = await askOne(Object.assign({ json: true }, r), core.gemini_key());
   core.keep_reading(r.key, got.status, got.text || "", got.model || "", JSON.stringify(got.spent || []));
 }
+// The voice (29 Dec 2026): the engine says what to ask, or how long to wait; the answer is kept for its call.
+async function askVoice(call, want) {
+  if (want.wait != null) { await new Promise((res) => setTimeout(res, want.wait * 1000)); if (!want.idle) core.voice_answer(call, want.tag, 200, ""); return; }
+  if (core.TEST_VOICE) { await new Promise((res) => setTimeout(res, 700)); const [st, tx] = JSON.parse(core.test_voice(want.url, want.body)); core.voice_answer(call, want.tag, st, tx); return; }
+  const c = new AbortController(), timer = setTimeout(() => c.abort(), want.timeout * 1000);
+  let status = 0, text = "";
+  try {
+    const r = await fetch(want.url, { method: "POST", signal: c.signal, headers: { "Content-Type": "application/json; charset=utf-8", "x-goog-api-key": want.key }, body: want.body });
+    text = await r.text(); status = r.status;
+  } catch (e) { status = 0; text = String((e && e.message) || e); }
+  clearTimeout(timer);
+  core.voice_answer(call, want.tag, status, text);
+}
 let draining = false;
 async function runJobs() {
   if (draining) return;                           // already running: it picks up any job added meanwhile
@@ -270,7 +289,8 @@ self.onmessage = async (e) => {
   try {
     await ready; if (needsKit(msg)) await photoKit();
     let marking = answer(msg);
-    for (let pass = 1; marking && marking.read; pass++) {     // one reading per pass; the 6th pass reads in the engine
+    for (let pass = 1; marking && (marking.read || marking.voice); pass++) {     // one reading per pass; the 6th pass reads in the engine
+      if (marking.voice) { await askVoice("c" + msg.id, marking.voice); if (marking.voice.idle) pass--; marking = answer(msg, pass >= 60); continue; }
       await readPage(marking.read);
       marking = answer(msg, pass >= 5);
     }
