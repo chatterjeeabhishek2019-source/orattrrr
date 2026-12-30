@@ -1250,6 +1250,24 @@ def restore(state_json):
                 f.write(value)
 
 
+def take_keys(state_json):
+    """The keys as another open page has just saved them, or forgotten them (30 Dec 2026). Nothing else is taken over."""
+    state = json.loads(state_json or "{}")
+    for name in ("key", "gemini", "gemini2"):
+        path, value = STATE_FILES[name], (state.get(name) or "").strip()
+        if value == server.read_text(path).strip():
+            continue
+        if value:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(value)
+        else:
+            os.remove(path)
+        if name != "key":                          # another Gemini key: every voice and model may try again
+            server._gemini["rest"].clear()
+            server._gemini["docs"].clear()
+            _forget_spent()
+
+
 def snapshot():
     return json.dumps({name: server.read_text(path) for name, path in STATE_FILES.items()})
 

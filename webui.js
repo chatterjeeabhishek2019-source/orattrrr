@@ -29,6 +29,7 @@ $("forgetKey").onclick = async () => {
   paintFoot();
 };
 $("saveKey").addEventListener("click", () => setTimeout(paintFoot, 900));
+WEB.onKeys = () => { audioCache.clear(); paintFoot(); paintGem(); refreshState(); };      // a key was changed in another open page
 $("siteOrigin").textContent = location.origin + "/*";
 function paintFoot() { $("webKey").textContent = WEB.hasKey() ? "Your Google key is saved" : "Add your Google key"; }
 

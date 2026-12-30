@@ -8,7 +8,24 @@ const local = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
 const testVoice = local && new URLSearchParams(location.search).has("testvoice");      // never on a published page
 
 const read = () => { try { return localStorage.getItem(STORE) || "{}"; } catch (e) { return "{}"; } };
-const keep = (s) => { try { localStorage.setItem(STORE, s); } catch (e) {} };
+// 30 Dec 2026: every open page has an engine with its own copy of the keys, settings and counts. A page used to save its whole
+// copy, so one left open put an old key back over a key just saved in another. Now a page saves only what its own engine
+// changed (`base` is what that engine last said), and takes over a key saved in another page (the "storage" event).
+const KEYS = ["key", "gemini", "gemini2"];
+let base = {};
+const parsed = (s) => { try { return JSON.parse(s) || {}; } catch (e) { return {}; } };
+const same = (a, b, name) => (a[name] || "") === (b[name] || "");
+const keep = (s, taken) => {                         // taken: the keys in it came from another page, so they are saved already
+  const now = parsed(s), all = parsed(read());
+  for (const name in now) if (!same(now, base, name) && !(taken && KEYS.includes(name))) all[name] = now[name];
+  try { localStorage.setItem(STORE, JSON.stringify(all)); base = now; }
+  catch (e) { if (taken) for (const name of KEYS) base[name] = now[name]; }      // the rest is tried again with the next answer
+};
+window.addEventListener("storage", (e) => {
+  if (!worker || (e.key !== STORE && e.key !== null)) return;
+  const all = parsed(read());
+  if (KEYS.some((name) => !same(all, base, name))) worker.postMessage({ type: "keys", state: JSON.stringify(all) });
+});
 const WEB = window.ORATTRRR_WEB = { testVoice, onEngine() {}, engine: "starting", engineError: "" };
 
 let worker = null, seq = 0;
@@ -29,6 +46,7 @@ function start() {
       try { WEB.onMarked && WEB.onMarked(m); } catch (err) { console.error(err); }
       return;
     }
+    if (m.type === "keys-taken") { keep(m.state, true); try { WEB.onKeys && WEB.onKeys(); } catch (err) { console.error(err); } return; }
     if (m.type === "gemini-reply") { const w = geminiWaiting.get(m.id); geminiWaiting.delete(m.id); if (w) w(m); return; }
     if (m.type === "jobs-done") { for (const k in BUSY) delete BUSY[k]; if (m.state) keep(m.state); return; }
     if (m.type) { WEB.engine = m.type; WEB.engineError = m.error || ""; WEB.onEngine(); if (m.type === "failed") failAll(m.error); return; }
@@ -38,7 +56,8 @@ function start() {
     w.resolve(new Response(m.body, { status: m.status, headers: m.headers }));
   };
   worker.onerror = () => { WEB.engine = "failed"; WEB.onEngine(); failAll("it could not start"); };
-  worker.postMessage({ type: "init", state: read(), testVoice });
+  const state = read(); base = parsed(state);
+  worker.postMessage({ type: "init", state, testVoice });
   return worker;
 }
 function failAll(why) {

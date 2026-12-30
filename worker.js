@@ -281,6 +281,10 @@ self.onmessage = async (e) => {
   const msg = e.data;
   if (msg.type === "gemini-ask") { geminiAsk(msg).catch((err) => self.postMessage({ type: "gemini-reply", id: msg.id, status: 0, text: String(err), model: "" })); return; }
   if (msg.type === "gemini-stop") { dropped.add(msg.id); return; }
+  if (msg.type === "keys") {                       // a key was saved or forgotten in another open page (30 Dec 2026)
+    try { await ready; core.take_keys(msg.state); lastState = core.snapshot(); self.postMessage({ type: "keys-taken", state: lastState }); } catch (err) { console.error(err); }
+    return;
+  }
   if (msg.type === "init") {
     try { await boot(msg); started.resolve(); self.postMessage({ type: "ready" }); }
     catch (err) { started.reject(err); self.postMessage({ type: "failed", error: String((err && err.message) || err) }); }
