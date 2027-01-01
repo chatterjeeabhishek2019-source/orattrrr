@@ -10,6 +10,7 @@ from decimal import Decimal
 from difflib import SequenceMatcher
 
 import director
+import hinglish
 
 BN = ("শূন্য এক দুই তিন চার পাঁচ ছয় সাত আট নয় দশ এগারো বারো তেরো চোদ্দো পনেরো ষোলো সতেরো আঠারো উনিশ "
       "কুড়ি একুশ বাইশ তেইশ চব্বিশ পঁচিশ ছাব্বিশ সাতাশ আঠাশ ঊনত্রিশ "
@@ -114,6 +115,11 @@ for _w, _i in (("छः", 6), ("छ", 6), ("छे", 6), ("पांच", 5), ("
                ("চোদ্দ", 14), ("চৌদ্দ", 14), ("পনের", 15), ("ষোল", 16), ("সতের", 17), ("আঠার", 18), ("ঊনাশি", 79), ("উনআশি", 79),
                ("অষ্টাশি", 88), ("পয়ত্রিশ", 35), ("পয়তাল্লিশ", 45), ("পয়ষট্টি", 65), ("इक्यावान", 51), ("उन्यासी", 79), ("नवासी", 89)):
     _UNIT[_plain(_w)] = _i
+# English number words in a Hindi line may come back in either script (1 Jan 2027)
+for _i, _w in enumerate("थ्री फोर फाइव सिक्स सेवन एट नाइन टेन".split()):
+    _UNIT[_plain(_w)] = 3 + _i
+for _i, _w in enumerate("फर्स्ट सेकंड थर्ड फोर्थ फिफ्थ".split()):
+    _UNIT[_plain(_w)] = 1 + _i
 _SCALE = {}
 for _n, _words in ((100, "hundred hundredth सौ শত"), (1000, "thousand thousandth हज़ार হাজার"), (100000, "lakh lac लाख লাখ লক্ষ"),
                    (10000000, "crore cr करोड़ কোটি"), (1000000, "million मिलियन মিলিয়ন"), (1000000000, "billion बिलियन अरब বিলিয়ন"),
@@ -260,11 +266,14 @@ def split(text):
     return "".join(numbers), merged
 
 
+_LATIN = re.compile("[a-z]")
 _BLOCK = 5                                # this many words in a row added or dropped: not the text
 
 
 def misfit(wording, heard, lang="en"):
     """"" when what was heard is what was to be read, else why not."""
+    if lang in ("hi", "hg"):                                 # a listener may write an English word in either script
+        wording, heard = hinglish.spell(wording), hinglish.spell(heard)
     want_n, want = split(wording)
     got_n, got = split(heard)
     if want_n != got_n:
@@ -284,5 +293,8 @@ def misfit(wording, heard, lang="en"):
             return "words dropped"
         x, y = "".join(want[a:b]), "".join(got[c:d])            # spelt another way, or split in two
         if x and y:
-            same += (b - a) * SequenceMatcher(None, x, y, autojunk=False).ratio()
+            near = SequenceMatcher(None, x, y, autojunk=False).ratio()
+            if lang in ("hi", "hg") and _LATIN.search(x + y):        # compared by sound: Shillong, शिलॉन्ग
+                near = max(near, SequenceMatcher(None, hinglish.sound(x), hinglish.sound(y), autojunk=False).ratio())
+            same += (b - a) * near
     return "" if same / len(want) >= 0.75 else "words differ"

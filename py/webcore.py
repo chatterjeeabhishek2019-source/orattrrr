@@ -171,9 +171,120 @@ def _tone(text, most=12.0):
     return {"audioContent": base64.b64encode(out.getvalue()).decode("ascii")}
 
 
+# 31 Dec 2026: in the Mac app (build_mac.py switches this on) the key kept on the Mac is used first, through mac.py, which
+# never shows it to the page. A key saved in the browser is the spare. On the web there is only the browser's key.
+ON_MAC = False
+_MAC_KEY = "the-key-kept-on-this-mac"              # stands for it where the engine only asks whether there is a key
+_mac_saved = [False]
+
+
+def mac_has_key():
+    if ON_MAC and not _mac_saved[0]:
+        _mac_saved[0] = '"saved": true' in _send("GET", "/mac/key", None, "", 5)[1]
+    return _mac_saved[0]
+
+
+def _send(method, url, body, key, timeout):
+    """(status, reply); status 0 when offline, blocked or timed out. A background worker may wait for a reply."""
+    from js import XMLHttpRequest
+    try:
+        x = XMLHttpRequest.new()
+        x.open(method, url, False)
+        x.timeout = int(timeout * 1000)
+        if body is not None:
+            x.setRequestHeader("Content-Type", "application/json; charset=utf-8")
+        if key:
+            x.setRequestHeader("X-Goog-Api-Key", key)
+        x.send(body) if body is not None else x.send()
+        return x.status, x.responseText
+    except Exception:
+        return 0, ""
+
+
+def key_refused(status, text):
+    """Google does not take this key (as against: busy, over a limit, or a request it cannot use)."""
+    return status in (401, 403) or (status == 400 and "api key" in (text or "").lower())
+
+
+def _google(kind, url, body, key, timeout):
+    if mac_has_key():
+        status, text = _send("POST", "/mac/google/" + kind, body, "", timeout + 10)
+        if key in ("", _MAC_KEY) or not (key_refused(status, text) or status == 404):
+            return status, text
+    return _send("POST", url, body, key, timeout)
+
+
+def own_words(text):
+    """What mac.py itself says (its monthly stop, no connection), as against what Google says."""
+    try:
+        err = json.loads(text)["error"]
+        return err["message"] if err.get("orator") else ""
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return ""
+
+
+def check_google_key(key):
+    """"" when Google takes this key for the standard voice, or cannot be asked just now; else what is wrong with it. Asks
+    for a list of voices, which is free."""
+    if TEST_VOICE:
+        return ""
+    status, text = _send("GET", server.ENDPOINT.rsplit("/", 1)[0] + "/voices?languageCode=ta-IN", None, key, 15)
+    if not key_refused(status, text):
+        return ""
+    try:
+        return explain(status, json.loads(text)["error"]["message"])
+    except (ValueError, KeyError, TypeError):
+        return "Google did not accept this key."
+
+
+def gemini_takes(key):
+    """(True, "") when Google takes this key for Gemini, or cannot be asked just now; (True, CREDIT_OUT) when it is a good key
+    whose credit is spent; else (False, what Google said). One word is asked of a small model."""
+    if TEST_VOICE:
+        return True, ""
+    status, text = 0, ""
+    for model in ("gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-flash-latest"):
+        status, text = server._gemini_post(server.GEMINI_ENDPOINT % model, json.dumps({"contents": [{"parts": [{"text": "Say yes."}]}]}).encode("utf-8"), key, 20)
+        if status not in (404, 500, 503):
+            break
+    try:
+        msg = json.loads(text)["error"]["message"]
+    except (ValueError, KeyError, TypeError):
+        msg = ""
+    if server._credit_out(status, msg):
+        return True, server.CREDIT_OUT
+    if status in (400, 401, 403):
+        return False, "Google did not accept this key" + (": " + msg[:160] if msg else ".")
+    return True, ""
+
+
+def voice_news(pretend=None):
+    """What Google's own list says about newer reading voices (server.newer_voices). Asking for the list is free, and is
+    answered even when the credit is spent. None when it could not be had."""
+    if TEST_VOICE:
+        return server.newer_voices(pretend or [m for m, _ in server.GEMINI_KNOWN])
+    names, page = [], ""
+    for _ in range(5):
+        status, text = _send("GET", "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000" + ("&pageToken=" + urllib.parse.quote(page) if page else ""), None, gemini_key(), 20)
+        if status != 200:
+            return None
+        try:
+            got = json.loads(text)
+        except ValueError:
+            return None
+        names += [m.get("name", "") for m in got.get("models", []) if "generateContent" in m.get("supportedGenerationMethods", [])]
+        page = got.get("nextPageToken") or ""
+        if not page:
+            break
+    return server.newer_voices(names) if names else None
+
+
 def explain(code, msg):
     """Google's refusals, with what to do about the common ones."""
     low = msg.lower()
+    if "denied on the service" in low:
+        return ("The key under “Your Google key” in Settings may not use Google's standard voice, so it is the wrong key for that box "
+                "(it may be a Gemini key). Paste your Google Cloud key there instead.")
     if "api key not valid" in low:
         return "Google did not accept this key. Check it in Settings."
     if "referer" in low or "referrer" in low:
@@ -195,19 +306,8 @@ def _ask_google(body, key):
         asked = json.loads(body.decode("utf-8"))
         LOG.append(asked)
         return _tone(asked["input"].get("text") or asked["input"].get("markup") or asked["input"].get("ssml") or "")
-    from js import XMLHttpRequest
     for attempt in range(len(server.GOOGLE_WAITS) + 1):
-        status, text = 0, ""
-        try:
-            x = XMLHttpRequest.new()
-            x.open("POST", server.ENDPOINT, False)
-            x.timeout = 60000
-            x.setRequestHeader("Content-Type", "application/json; charset=utf-8")
-            x.setRequestHeader("X-Goog-Api-Key", key)
-            x.send(body.decode("utf-8"))
-            status, text = x.status, x.responseText
-        except Exception:                          # offline, blocked or timed out
-            status = 0
+        status, text = _google("voice", server.ENDPOINT, body.decode("utf-8"), key, 60)
         if status == 200:
             try:
                 data = json.loads(text)
@@ -223,7 +323,7 @@ def _ask_google(body, key):
             except Exception:
                 msg = "HTTP %s" % status
             if status not in server.GOOGLE_PASSING or attempt == len(server.GOOGLE_WAITS):
-                raise server.SpeakError(explain(status, msg))
+                raise server.SpeakError(own_words(text) or explain(status, msg), "limit" if status == 409 else None)
         elif attempt == len(server.GOOGLE_WAITS):
             raise server.SpeakError("Could not reach Google. Check your internet connection.")
         server.time.sleep(server.GOOGLE_WAITS[attempt])
@@ -353,7 +453,7 @@ server._count_gemini = lambda *a, **k: _count_gemini(*a, **k) if _first_time[0] 
 server._count_paid = lambda *a, **k: _count_paid(*a, **k) if _first_time[0] else None
 server.gemini_key = lambda: gemini_key() or ("test-voice-needs-no-key" if TEST_VOICE else "")
 _mac_read_key = server.read_key
-server.read_key = lambda: _mac_read_key() or ("test-voice-needs-no-key" if TEST_VOICE else "")
+server.read_key = lambda: _mac_read_key() or ("test-voice-needs-no-key" if TEST_VOICE else _MAC_KEY if mac_has_key() else "")
 
 # ------------------------------------------------------------------ web pages (a browser may not fetch another site itself)
 # A reader service fetches the page and hands back its own HTML. The Mac's loader then runs on it unchanged, so a page is
@@ -716,19 +816,8 @@ def _ask_vision(jpeg):
     use = photo_use()
     if use["count"] >= PHOTO_LIMIT:
         raise extract.LoadError("This browser has sent %d photos to Google this month, its limit. It resets next month." % PHOTO_LIMIT)
-    from js import XMLHttpRequest
-    status, text = 0, ""
-    try:
-        x = XMLHttpRequest.new()
-        x.open("POST", VISION_URL, False)
-        x.timeout = 120000
-        x.setRequestHeader("Content-Type", "application/json; charset=utf-8")
-        x.setRequestHeader("X-Goog-Api-Key", key)
-        x.send(json.dumps(vision.request_body(base64.b64encode(jpeg).decode("ascii"))))
-        status, text = x.status, x.responseText
-    except Exception:                              # offline, blocked or timed out
-        status = 0
-    if not status:
+    status, text = _google("photo", VISION_URL, json.dumps(vision.request_body(base64.b64encode(jpeg).decode("ascii"))), key, 120)
+    if not status or own_words(text):
         raise extract.LoadError("Could not reach Google. Check your internet connection.")
     try:
         data = json.loads(text)
@@ -2263,6 +2352,36 @@ def _web_routes(method, path, headers, data):
         return _reply(500, {"error": "Could not read this file: %s" % e})
     if path == "/api/test-log":                    # test mode only: what would have been sent, for the test page
         return _reply(200, LOG) if TEST_VOICE else _reply(404, {"error": "Not here."})
+    if path == "/api/voice-news":                  # 1 Jan 2027: has Google a newer voice than the ones this app knows?
+        new = voice_news(json.loads(data.decode("utf-8") or "{}").get("pretend")) if gemini_key() or TEST_VOICE else None
+        return _reply(200, {"asked": new is not None, "new": new or []})
+    if path == "/api/voice-try":
+        want = json.loads(data.decode("utf-8") or "{}")
+        if not re.fullmatch(r"gemini-[a-z0-9.\-]{3,60}|", want.get("model") or ""):
+            return _reply(400, {"error": "Unknown voice."})
+        s = server.load_settings()
+        try:
+            return 200, {"Content-Type": "audio/wav"}, server.try_voice(want.get("model") or server.GEMINI_KNOWN[0][0], want.get("lang"), s["male"] if s["gender"] == "male" else s["female"])
+        except server.SpeakError as e:
+            return _reply(400, {"error": str(e)})
+    if path == "/api/key-any":                     # 1 Jan 2027: any key in any box; Google says what it is for
+        key = (json.loads(data.decode("utf-8") or "{}").get("key") or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_.\-]{20,200}", key):
+            return _reply(400, {"error": "That does not look like a key. Copy it again on Google's page, with nothing before or after it."})
+        wrong = "x" if "." in key else check_google_key(key)            # Google's newer keys (with dots) serve Gemini only
+        if not wrong:
+            server.save_key(key)
+            return _reply(200, {"saved": "google", "note": "The Google voice is ready."})
+        takes, why = gemini_takes(key)
+        if takes:
+            with open(GEMINI_FILE, "w", encoding="utf-8") as f:
+                f.write(key)
+            server._gemini["rest"].clear()
+            _forget_spent()
+            if why == server.CREDIT_OUT:
+                server._rest_no_credit(1)
+            return _reply(200, {"saved": "gemini", "note": "The credit on it has run out, so pay by UPI above before it can read." if why else "The Gemini voice is ready."})
+        return _reply(400, {"error": "Not saved. " + (why if "." in key else wrong) + (" Orator goes on with the key kept on this Mac." if mac_has_key() else "")})
     if path == "/api/gemini-key":
         key = (json.loads(data.decode("utf-8") or "{}").get("key") or "").strip()
         if not re.fullmatch(r"[A-Za-z0-9_.\-]{20,200}", key):       # Google's newer Gemini keys contain dots
@@ -2304,6 +2423,13 @@ def _web_routes(method, path, headers, data):
     if path == "/api/gemini-check":
         _forget_spent()                            # the models for photos and translations may be asked again too
         return _reply(200, {"lines": ["This is the test voice: nothing was asked."] if TEST_VOICE else server.check_keys()})
+    if path == "/api/key":                         # 31 Dec 2026: a key Google refuses is not saved (offline: saved, unchecked)
+        key = (json.loads(data.decode("utf-8") or "{}").get("key") or "").strip()
+        if len(key) >= 20 and " " not in key and "." not in key:
+            wrong = check_google_key(key)
+            if wrong:
+                return _reply(400, {"error": "Not saved. " + wrong + (" Orator goes on with the key kept on this Mac." if mac_has_key() else "")})
+        return None
     if path == "/api/key-forget":
         try:
             os.remove(server.KEY_FILE)
@@ -2429,6 +2555,7 @@ def _handle(method, full_path, path, headers, data):
             state = json.loads(done[2])
             state["testMode"] = TEST_VOICE
             state["hasKey"] = bool(server.read_key())
+            state["macKey"] = mac_has_key()
             state["hasGemini"] = bool(gemini_key())
             state["photosThisMonth"], state["photoLimit"] = photo_use()["count"], PHOTO_LIMIT
             done = _reply(200, state)

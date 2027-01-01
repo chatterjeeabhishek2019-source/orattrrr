@@ -589,7 +589,7 @@ const geminiWaiting = new Map();
 let geminiSeq = 0;
 WEB.askGemini = (req) => { const id = "g" + (++geminiSeq); const p = new Promise((res) => geminiWaiting.set(id, res)); start().postMessage({ type: "gemini-ask", id, req }); p.id = id; return p; };
 WEB.dropGemini = (id) => { if (worker) worker.postMessage({ type: "gemini-stop", id }); };
-WEB.hasKey = () => { try { return !!JSON.parse(read()).key; } catch (e) { return false; } };
+WEB.hasKey = () => { if (WEB.macKey) return true; try { return !!JSON.parse(read()).key; } catch (e) { return false; } };
 WEB.savedSettings = () => { try { return JSON.parse(JSON.parse(read()).settings || "{}"); } catch (e) { return {}; } };
 start();
 })();

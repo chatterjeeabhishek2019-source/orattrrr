@@ -45,6 +45,7 @@ window.webFollow = (e) => {                        // the page asks to show the 
   if (!follow) { paint(); return; }
   e.scrollIntoView({ behavior: "smooth", block: "center" });
 };
+window.webLeave = () => { if (playing || qpos >= 0) { follow = false; paint(); } };      // going to another article by the list (webhome.js)
 // the listener moving the page: a finger, the mouse wheel, the scroll keys, or the scroll bar
 function moved(e) {
   if (!(playing || qpos >= 0)) return;

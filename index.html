@@ -1080,6 +1080,88 @@ body.picking .cutsnack { bottom: calc(var(--dockh, 0px) + 84px); }
 .tune .take i { display: block; margin-top: 3px; font: italic 400 14.5px/1.35 var(--read); color: var(--soft); }
 .tune .i { width: 22px; height: 22px; flex: none; } .tune .take .i { visibility: hidden; color: var(--gold); } .tune.on .take .i { visibility: visible; }
 .tune.now .take b::after { content: "Now"; margin-left: 10px; font: italic 400 13.5px/1 var(--read); color: var(--gold); }
+
+/* 1 Jan 2027: moving around with less scrolling (webhome.js) */
+/* the articles, from anywhere: a slim bar under the header once the list has scrolled away */
+.artbar { position: fixed; z-index: 19; left: 0; right: 0; top: var(--hh); display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 46px; padding: 0 18px; border: 0; border-bottom: var(--hair) solid var(--line2); background: var(--bg); color: var(--ink); text-align: left; cursor: pointer; }
+.artbar.hidden { display: none; }
+.artbar .i { flex: none; width: 20px; height: 20px; }
+.artbar .abk { flex: none; font: var(--capw) var(--cap)/1 var(--ui); letter-spacing: .12em; text-transform: uppercase; color: var(--gold); }
+.artbar .abt { flex: 0 1 auto; min-width: 0; font: var(--ws) 17px/1.25 var(--display); font-variation-settings: 'opsz' var(--os); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 720px) { .artbar { justify-content: flex-start; } .artbar .abt { flex: 1 1 auto; } }
+@media (min-width: 721px) { body.np-open .artbar { right: 400px; } }
+#doc .arthead { scroll-margin-top: calc(var(--hh) + 56px); }
+.artmenu .artrow { display: flex; align-items: center; gap: 12px; border-top: var(--hair) solid var(--line); }
+.artmenu .artrow:first-child { border-top: 0; }
+.menu.artmenu .artrow button { border: 0; width: auto; }
+.menu.artmenu .artto { flex: 1; min-width: 0; align-items: baseline; justify-content: flex-start; text-align: left; padding: 13px 0; gap: 14px; }
+.artmenu .artto b { flex: none; width: 24px; font: italic var(--ws) 17px/1.2 var(--display); font-variation-settings: 'opsz' var(--os); color: var(--soft); }
+.artmenu .artto span { min-width: 0; overflow-wrap: anywhere; }
+.menu.artmenu .artto small { display: block; margin-top: 5px; text-align: left; color: var(--soft); }
+.artmenu .here .artto b, .menu.artmenu .here .artto small { color: var(--gold); }
+.menu.artmenu .artrow .pickgo { flex: none; justify-content: center; width: 46px; min-height: 46px; height: 46px; padding: 0; border: var(--hair) solid var(--line2); border-radius: 50%; }
+.menu.artmenu .artrow .pickgo .i { width: 18px; height: 18px; margin-left: 2px; }
+#artSheet .bsheet { display: flex; flex-direction: column; } #artSheet .bsheet > * { flex: none; }
+#artSheet .bsheet > .menu { flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; }
+.nplist { display: inline-flex; align-items: center; min-height: 40px; margin: 2px 0 0; padding: 0; border: 0; background: none; color: var(--soft); font: var(--capw) var(--cap)/1 var(--ui); letter-spacing: .14em; text-transform: uppercase; text-decoration: underline; text-underline-offset: 5px; cursor: pointer; align-self: center; }
+.nplist.hidden { display: none; }
+
+/* checks and notes: one line above the text, all of it in a sheet */
+.noteline { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 48px; margin: 16px 0 0; padding: 8px 0; border: 0; border-top: var(--hair) solid var(--line2); border-bottom: var(--hair) solid var(--line2); background: none; color: var(--soft); text-align: left; cursor: pointer; }
+.noteline.hidden { display: none; }
+.noteline .nd { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+.noteline.busy .nd { background: var(--gold); animation: breathe 1.8s var(--inout) infinite; } .noteline.bad .nd { background: var(--bad); }
+.noteline .nt { flex: 1; min-width: 0; font: 400 16px/1.35 var(--read); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; } .noteline.bad .nt { color: var(--ink); }
+.noteline .nv, .creditbar .btn { flex: none; font: var(--capw) var(--cap)/1 var(--ui); letter-spacing: .12em; text-transform: uppercase; }
+.noteline .nv { color: var(--ink); text-decoration: underline; text-underline-offset: 5px; }
+.notein { border: 0; margin: 0 0 18px; } .notein > :first-child { margin-top: 0; }
+.notein .notehead { margin: 24px 0 4px; color: var(--soft); } .notein .notehead.hidden, .notein .notenone.hidden { display: none; }
+#noteSheet #notes { margin-top: 8px; } .notein #heldBox, .notein .proofbanner { margin-top: 0; margin-bottom: 14px; }
+.arthead .btn.mend { border-color: var(--bad); color: var(--bad); }
+.creditbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; position: relative; margin: 18px 0 0; padding: 14px 16px; border: var(--hair) solid var(--line2); border-left: 2px solid var(--bad); background: var(--surface); }
+.creditbar.hidden { display: none; }
+.lbmore { display: none; border: 0; background: none; padding: 0; min-height: 30px; cursor: pointer; flex: none; color: var(--ink); font: var(--capw) var(--cap)/1 var(--ui); letter-spacing: .12em; text-transform: uppercase; text-decoration: underline; text-underline-offset: 5px; }
+.langbox.canlean .lbmore { display: block; } .langbox.lean { align-items: center; margin-top: 0; padding: 8px 0; min-height: 48px; border-top: 0; font-style: normal; font-size: 16px; }
+.langbox.lean { flex-wrap: nowrap; } .langbox.lean #langText { flex: 1 1 0; min-width: 0; } .langbox.lean .spin { margin-top: 0; } .langbox.lean #langButtons { display: none; }
+.newsline { text-align: left; cursor: pointer; } .newsline .nd { background: var(--gold); }
+.newssaid { color: var(--soft); font-size: 15px !important; } .newssaid:empty { display: none; }
+.newsrow { margin-top: 18px; } .newsbtns { display: flex; flex-wrap: wrap; gap: 10px; } .newsbtns .hidden { display: none; }
+.creditbar > span { flex: 1 1 100%; padding-right: 26px; font: 400 16px/1.4 var(--read); color: var(--ink); }
+.creditbar .btn { min-height: 44px; padding: 0 14px; text-decoration: none; }
+.creditx { position: absolute; right: 0; top: 0; width: 44px; height: 44px; border: 0; background: none; color: var(--soft); font: 400 24px/1 var(--ui); cursor: pointer; }
+#openSettings.alert::after { content: ""; position: absolute; right: 7px; top: 9px; width: 8px; height: 8px; border-radius: 50%; background: var(--bad); }
+
+/* the photo: Close always has its place, and says what it is */
+.svbar .svpages { min-width: 0; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; } .svpages::-webkit-scrollbar { display: none; }
+.svpages button { flex: none; white-space: nowrap; }
+.svzoom { flex: none; }
+.tbtn.svx { width: auto; height: 42px; padding: 0 14px 0 10px; gap: 8px; border: var(--hair) solid var(--line2); border-radius: 21px; color: var(--ink); }
+.tbtn.svx span { font: var(--capw) var(--cap)/1 var(--ui); letter-spacing: .1em; text-transform: uppercase; } .tbtn.svx .i { width: 18px; height: 18px; }
+@media (max-width: 720px) {
+  .srcview .svt { flex: 1 1 60px; } .srcview .svpages { scroll-padding: 0 20px; }
+  .srcview:not(.side) .svt { flex: 1 1 calc(100% - 130px); }
+  .srcview.side .svpages { flex: 0 1 auto; max-width: 46%; } .srcview.side .pgw { display: none; } .srcview.side .svpages button { min-width: 40px; min-height: 40px; padding: 0 8px; }
+}
+
+/* Settings: closed sections, keys and payments first */
+.setfold h2 { margin: 0 !important; } .sheet section.setfold { padding: 0; }
+.sethead { display: flex; align-items: center; justify-content: space-between; gap: 14px; width: 100%; min-height: 58px; padding: 8px 0; border: 0; background: none; color: var(--ink); font: inherit; letter-spacing: inherit; text-transform: inherit; text-align: left; cursor: pointer; }
+.sethead .i { flex: none; width: 20px; height: 20px; color: var(--soft); transition: transform .4s var(--ease); } .setfold.open .sethead .i { transform: rotate(180deg); }
+.setin { display: none; padding: 2px 0 24px; } .setfold.open .setin { display: block; }
+.paycard { margin: 0 0 14px; padding: 16px; border: var(--hair) solid var(--line2); scroll-margin-top: 14px; }
+.payhead { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 14px; }
+.payhead b { font: var(--ws) 21px/1.2 var(--display); font-variation-settings: 'opsz' var(--os); }
+.paystate { font: 400 15px/1.35 var(--read); color: var(--soft); } .paystate::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 8px; border-radius: 50%; background: var(--gold); vertical-align: 2px; }
+.paystate.ok::before { background: var(--ok); } .paystate.bad::before { background: var(--bad); } .paystate.bad { color: var(--ink); }
+.paywhat { margin: 8px 0 14px; font: 400 15px/1.45 var(--read); color: var(--soft); }
+.payrow { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; } .payrow .btn { min-height: 48px; padding: 0 8px; text-align: center; } .payrow .hidden { display: none; } .payrow .hidden + .btn { grid-column: 1 / -1; }
+.paynote { margin: 4px 0 0; font: 400 15px/1.45 var(--read); color: var(--soft); }
+.keybox { margin-top: 16px; padding-top: 16px; border-top: var(--hair) solid var(--line); } .keybox.hidden { display: none; }
+.keystep { margin: 0 0 14px; font: 400 16px/1.6 var(--read); color: var(--ink); } .keystep a { color: inherit; text-underline-offset: 3px; }
+.keypaste { width: 100%; min-height: 48px; margin-bottom: 10px; } .keysaid { margin: 12px 0 0; font: 400 16px/1.45 var(--read); color: var(--ink); } .keysaid.hidden { display: none; }
+.keybox > .soft { margin: 14px 0 0 !important; }
+.keymore { margin-top: 14px; } .keymore summary { min-height: 40px; display: flex; align-items: center; gap: 8px; cursor: pointer; font: 400 16px/1.4 var(--read); color: var(--soft); text-decoration: underline; text-underline-offset: 4px; list-style: none; } .keymore summary::-webkit-details-marker { display: none; }
+.keymore summary::before { content: "+"; display: inline-block; width: 14px; text-decoration: none; } .keymore[open] summary::before { content: "−"; }
 </style>
 </head>
 <body>
@@ -1372,7 +1454,7 @@ body.picking .cutsnack { bottom: calc(var(--dockh, 0px) + 84px); }
     <p class="soft" id="expressiveState" style="margin:8px 0 0"></p>
     <div style="margin-top:10px"><button class="btn" id="checkGemini" type="button">Check my Gemini key</button></div>
     <p class="soft hidden" id="checkedGemini" role="status" style="margin:8px 0 0"></p>
-    <label class="f" for="setNarrVoice">Narrator’s voice in English</label>
+    <label class="f" for="setNarrVoice">Narrator’s voice in English and Hinglish</label>
     <select id="setNarrVoice">
       <option value="indian">Indian storyteller</option>
       <option value="chosen">The voice chosen above</option>
@@ -1426,7 +1508,7 @@ body.picking .cutsnack { bottom: calc(var(--dockh, 0px) + 84px); }
     <h2 style="margin-top:34px">Second key, so the voice carries on</h2>
     <p id="gem2State" class="soft" style="margin:0 0 8px"></p>
     <div class="pair"><input id="gemKey2" type="password" autocomplete="off" placeholder="Paste a Gemini key with billing" aria-label="Second Gemini API key, with billing"><button class="btn" id="saveGem2" type="button">Save key</button></div>
-    <p class="keynote">When the first key’s free allowance runs out, this key goes on in the same voice, for the narrator only. It must come from a project with billing switched on, and Google charges for it: about ₹180 with tax for an hour of speech (half that until 31 December 2026). If your first key already comes from such a project, you do not need a second one. A second free key will not do, as Google does not allow one to be used to get past its limits. Set a monthly spending limit for the project in <a href="https://aistudio.google.com/" target="_blank" rel="noopener noreferrer">Google AI Studio</a>.</p>
+    <p class="keynote">When the first key’s free allowance runs out, this key goes on in the same voice, for the narrator only. It must come from a project with billing switched on, and Google charges for it: about ₹180 with tax for an hour of speech. If your first key already comes from such a project, you do not need a second one. A second free key will not do, as Google does not allow one to be used to get past its limits. Set a monthly spending limit for the project in <a href="https://aistudio.google.com/" target="_blank" rel="noopener noreferrer">Google AI Studio</a>.</p>
     <div style="margin-top:12px"><button class="btn" id="forgetGem2" type="button">Forget my second key</button></div>
   </section>
 
@@ -1604,7 +1686,7 @@ async function refreshState(first) {
     : "Reads prose in English, Hindi and Bengali" + (ex.today ? " (" + ex.today + (ex.today === 1 ? " request" : " requests") + " to Google today, each for several paragraphs)" : "") + "." +
       (ex.backup ? " The main model has rested for now; the back-up " + ex.model + " is reading." : "") +
       (ex.paid ? (ex.paid1 ? " Your key is a paid one, so this is charged to your Gemini credit." : " Your free allowance is used up for now, so your paid key is reading.") : "") + (ex.why2 ? " Second key: " + ex.why2 + "." : "") +
-      " Back-ups: 3.8 Flash-Lite, 3.1 Flash, 2.5 Flash, then the standard voice, each taking over by itself. Paragraphs with figures, and translations into Hindi and Bengali, are listened to by a second Gemini model and played only if they match the text; if not, they are read again sentence by sentence. Other languages use the standard voice. On Google’s free tier, Google may use the text to improve its products.";
+      " Back-ups: " + (ex.chosen ? "3.8 Flash, " : "") + "3.8 Flash-Lite, 3.1 Flash, 2.5 Flash, then the standard voice, each taking over by itself. Paragraphs with figures, and translations into Hindi and Bengali, are listened to by a second Gemini model and played only if they match the text; if not, they are read again sentence by sentence. Other languages use the standard voice. On Google’s free tier, Google may use the text to improve its products.";
   const over = s.guard > 1000000;
   $("stopState").textContent = (left < 5000 ? "The stop has been reached, so the standard voice is silent until the 1st, or until you raise it here. " : "") +
     (over ? "Google’s first 10,00,000 characters a month are free; past that it charges about $30 for every 10,00,000 characters, on your Google Cloud bill."
@@ -2276,7 +2358,7 @@ function dropHeld(list) {
   const keep = list.filter((i) => !isHeld(flat[i]));
   if (keep.length < list.length) {
     const names = heldNames().join(", ");
-    say(keep.length ? names + " held back (see the notice at the top); reading the rest." : names + " held back (see the notice at the top), so there is nothing safe to read here.", !keep.length);
+    say(keep.length ? names + " held back (touch “Mend” above the text); reading the rest." : names + " held back (touch “Mend” above the text), so there is nothing safe to read here.", !keep.length);
   }
   return keep;
 }
@@ -2682,7 +2764,7 @@ $("saveAudio").onclick = async () => {
   const ticked = new Set(boxes().filter((b) => b.checked).map((b) => +b.dataset.para));
   const wanted = ticked.size ? flat.filter((f) => ticked.has(f.para)) : flat;
   const picked = wanted.filter((f) => !isHeld(f));
-  if (picked.length < wanted.length) say(heldNames().join(", ") + " held back (see the notice at the top); saving the rest.", !picked.length);
+  if (picked.length < wanted.length) say(heldNames().join(", ") + " held back (touch “Mend” above the text); saving the rest.", !picked.length);
   if (!picked.length) return;
   const mine = dl = { running: true, job: null }, btn = $("saveAudio");
   const withMusic = music.on, lang = narrate(), brainOn = $("brainToggle").checked, who = speaker(), how = privacy;
@@ -2939,8 +3021,8 @@ async function runProofread() {
     if (before) { const c = document.querySelector("input[value=" + before + "]"); c.checked = true; c.onchange(); }
     const tail = (failures.length ? " " + failures.length + " page(s) could not be proofread and are shown as first read." : "")
       + (senseFailed ? " The check that it makes sense could not be done (" + senseFailed + ")." : "");
-    say("Proofread. The notes at the top list what was changed." + tail);
-    proofBanner("Proofread from the photo. The notes at the top list what was changed." + tail, failures.length ? "fail" : "done");
+    say("Proofread. The notes list what was changed." + tail);
+    proofBanner("Proofread from the photo. The notes list what was changed." + tail, failures.length ? "fail" : "done");
     proofreading = false; $("proofread").disabled = false; $("proofreadNow").disabled = false;
     if (narrate()) showLanguage();
     return;
@@ -4119,6 +4201,7 @@ refreshState(true);
 <script src="webtone.js"></script>
 <script src="webproof.js"></script>
 <script src="webcut.js"></script>
+<script src="webhome.js"></script>
 <script src="webtune.js"></script>
 </body>
 </html>

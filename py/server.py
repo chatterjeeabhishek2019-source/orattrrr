@@ -42,6 +42,7 @@ import brain
 import decoys
 import director
 import extract
+import hinglish
 import layout
 import listen
 import score
@@ -77,7 +78,7 @@ _usage_lock = threading.Lock()
 SETTINGS_FILE = os.path.join(HERE, "settings.json")
 DEFAULTS = {"female": "Kore", "male": "Charon", "gender": "female", "pace": "unhurried",
             "theme": "auto", "textSize": 21, "contrast": "standard", "expressive": True,
-            "narratorVoice": "indian", "monthlyStop": MONTHLY_GUARD}
+            "narratorVoice": "indian", "monthlyStop": MONTHLY_GUARD, "voiceModel": ""}
 # Unhurried is no longer a slowed voice (slowing Chirp flattens it): it reads at the natural speed with longer pauses
 # between sentences and paragraphs (GAPS below, and the same numbers in reader.html).
 PACES = {"unhurried": 1.0, "natural": 1.0, "brisk": 1.1}
@@ -94,6 +95,7 @@ def load_settings():
                 _settings.update({k: v for k, v in json.load(f).items() if k in DEFAULTS})
         except (OSError, ValueError):
             pass
+        use_voice_model()
     return _settings
 
 
@@ -125,6 +127,9 @@ def save_settings(data):
         s["expressive"] = data["expressive"]
     if data.get("narratorVoice") in ("indian", "chosen"):
         s["narratorVoice"] = data["narratorVoice"]
+    if isinstance(data.get("voiceModel"), str) and re.fullmatch(r"(gemini-[a-z0-9.\-]{3,60})?", data["voiceModel"]):
+        s["voiceModel"] = data["voiceModel"]
+        use_voice_model()
     if data.get("monthlyStop") in GUARDS:
         s["monthlyStop"] = data["monthlyStop"]
     with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
@@ -360,6 +365,7 @@ GEMINI_STEPS = (("gemini-3.8-flash-tts", 1), ("gemini-3.8-flash-tts", 2),
                 ("gemini-3.8-flash-lite-tts", 1), ("gemini-3.8-flash-lite-tts", 2),
                 ("gemini-3.1-flash-tts-preview", 1), ("gemini-3.1-flash-tts-preview", 2),      # 29 Dec 2026: the paid key too,
                 ("gemini-2.5-flash-preview-tts", 1), ("gemini-2.5-flash-preview-tts", 2))      # so Gemini reads throughout
+GEMINI_KNOWN = GEMINI_STEPS                # what this version was made for; use_voice_model() may put a newer one first
 GEMINI_SHORT = {"gemini-3.8-flash-tts": "3.8 Flash", "gemini-3.8-flash-lite-tts": "3.8 Flash-Lite",
                 "gemini-3.1-flash-tts-preview": "3.1 Flash", "gemini-2.5-flash-preview-tts": "2.5 Flash"}
 GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent"
@@ -377,6 +383,9 @@ GEMINI_LANGS = {
                                "Not British, not American."),
     "hi": ("Hindi", "hi-IN", "a native Hindi speaker with clear, cultured diction."),
     "bn": ("Bengali", "bn-IN", "a native Bengali speaker with clear, cultured diction."),
+    # 1 Jan 2027: Hinglish, the English lines in it included, is one voice throughout
+    "hg": ("Hindi mixed with English", "hi-IN", "an educated Indian from Delhi. Every English word is said as Indians say it, "
+                                                "never with an American or British accent."),
 }
 GEMINI_PACE = {
     "unhurried": "unhurried but never slow or flat. Let the commas breathe; give full stops, semicolons and "
@@ -390,11 +399,13 @@ GEMINI_PACE = {
 # style beside the text instead, and a voice that is Indian to begin with rather than one told to sound so.
 GEMINI_STYLE = {"unhurried": "warm, engaged storytelling", "natural": "warm, engaged storytelling, at a natural pace",
                 "brisk": "warm, engaged storytelling, at a brisk pace"}
-GEMINI_INDIAN = {("en", "female"): "en-in-storyteller-1", ("en", "male"): "en-in-storyteller-7"}
+GEMINI_INDIAN = {("en", "female"): "en-in-storyteller-1", ("en", "male"): "en-in-storyteller-7",
+                 ("hg", "female"): "en-in-storyteller-1", ("hg", "male"): "en-in-storyteller-7"}
 # (Google's Hindi library voices speak Awadhi, Bhojpuri, Haryanvi, Bundeli or Urdu, so Hindi keeps the chosen voice.)
 _gemini = {"rest": {}, "lock": threading.Lock(),    # step, or ("*", key) for a key itself -> (rest until, why)
            "misread": {},                            # (wording, language, voice) read wrongly twice -> not tried again until
            "making": {},                             # (wording, language, voice) -> (who is having it read, since when)
+           "unfit": set(),                           # (voice, language) Google would not read: the chosen voice does
            "groups": {},                             # who -> the paragraphs of the request it is making
            "ungroup": [0, 0.0],                      # groups that went wrong lately, and until when none is made
            "docs": {}}                               # document being read -> index of the step it reads with now
@@ -437,13 +448,73 @@ def _key_of(step):
 
 
 def is_38(model):
-    return "-3.8-" in model
+    """3.8, and whatever comes after it: asked with a style beside the text, not with notes above it."""
+    return not re.search(r"-(2\.5|3\.1)-", model)
+
+
+# A better voice (1 Jan 2027). About once a day the app looks at Google's own list of models; a newer voice is offered to the
+# reader, who hears both and decides. Nothing changes by itself: a changed voice is the thing this listener minds most.
+def _model_version(model):
+    m = re.match(r"gemini-(\d+)(?:\.(\d+))?-", model)
+    return (int(m.group(1)), int(m.group(2) or 0)) if m else (0, 0)
+
+
+def voice_name(model):
+    if model in GEMINI_SHORT:
+        return GEMINI_SHORT[model]
+    words = [w for w in re.sub(r"^gemini-", "", model).split("-") if w not in ("tts", "latest")]
+    return " ".join("(preview)" if w == "preview" else w if w[:1].isdigit() else w.capitalize() for w in words)
+
+
+def newer_voices(names):
+    """Of the models Google lists, the reading voices better than ours: a later version, or a Pro of the same one."""
+    ours, known = _model_version(GEMINI_KNOWN[0][0]), {m for m, _ in GEMINI_KNOWN}
+    good = [n for n in {x.split("/")[-1] for x in names}
+            if re.fullmatch(r"gemini-[a-z0-9.\-]{3,60}", n) and "-tts" in n and "lite" not in n and not n.endswith("-latest") and n not in known
+            and (_model_version(n) > ours or (_model_version(n) == ours and "-pro" in n))]
+    return [{"id": n, "name": voice_name(n)} for n in sorted(good, key=lambda n: (_model_version(n), "-pro" in n, "preview" not in n), reverse=True)]
+
+
+def use_voice_model():
+    """Put the voice model the reader chose first in the chain; the ones this version knows stay behind it."""
+    global GEMINI_STEPS
+    model = load_settings().get("voiceModel") or ""
+    steps = tuple((model, w) for w in (1, 2)) + tuple(s for s in GEMINI_KNOWN if s[0] != model) if model else GEMINI_KNOWN
+    if steps != GEMINI_STEPS:
+        with _gemini["lock"]:
+            _gemini["docs"].clear()                # they remember places in the old chain
+        GEMINI_STEPS = steps
+
+
+VOICE_TRY = {"en": "The monsoon reached Kerala two days early this year, and every fishing boat stayed home to watch it arrive.",
+             "hg": "इस साल monsoon दो दिन पहले Kerala पहुँच गया, और सारी fishing boats घर पर ही रुक गईं।",
+             "hi": "इस साल मानसून दो दिन पहले केरल पहुँच गया, और सारी नावें उसे देखने के लिए किनारे पर ही रुक गईं।",
+             "bn": "এ বছর বর্ষা দুদিন আগেই কেরলে এসে পড়ল, আর সব মাছ ধরার নৌকা ঘাটেই রয়ে গেল।"}
+
+
+def try_voice(model, lang, speaker):
+    """One short sentence in a given voice model, so that two can be heard side by side. Raises SpeakError with the reason."""
+    lang = lang if lang in VOICE_TRY else "en"
+    text, why = VOICE_TRY[lang], "Add your Gemini key first."
+    for which in (1, 2):
+        step = (model, which)
+        if not _key_of(step):
+            continue
+        if _rest_of(step)[0]:
+            why = _rest_of(step)[1]
+            continue
+        try:
+            return wav_bytes(silence(120) + trim(_ask_gemini(hinglish.spell(text) if lang == "hg" else text, lang, speaker, step)) + silence(200))
+        except GeminiPass as e:
+            why = _rest_of(step)[1] or str(e)
+    raise SpeakError("This voice cannot be heard just now: %s." % why.rstrip("."))
 
 
 def gemini_voice(model, lang, speaker):
     """The voice that reads: for 3.8, an Indian storyteller in English unless the reader prefers the chosen voice."""
     if is_38(model) and load_settings().get("narratorVoice") != "chosen":
-        return GEMINI_INDIAN.get((lang, "male" if speaker in MALE else "female"), speaker)
+        voice = GEMINI_INDIAN.get((lang, "male" if speaker in MALE else "female"), speaker)
+        return speaker if (voice, lang) in _gemini["unfit"] else voice
     return speaker
 
 
@@ -508,10 +579,10 @@ def gemini_state():
     secs = _usage_read().get("paidvoice:" + month(), 0)
     return {"key": bool(gemini_key() or gemini_key2()), "key2": bool(gemini_key2()), "on": expressive_on(),
             "resting": int(gemini_rest_info()[0]), "why": gemini_rest_info()[1],
-            "model": GEMINI_SHORT.get(step[0], "") if step else "", "paid": bool(step and _is_paid(step[1])), "paid1": key1_paid(),
+            "model": voice_name(step[0]) if step else "", "chosen": load_settings().get("voiceModel") or "", "main": voice_name(GEMINI_KNOWN[0][0]), "paid": bool(step and _is_paid(step[1])), "paid1": key1_paid(),
             "credit": _rest_of(("*", 1))[1] == CREDIT_OUT if gemini_key() else False,
             "backup": bool(step and step != first and step[0] != GEMINI_STEPS[0][0]), "today": gemini_today(),
-            "steps": [{"name": GEMINI_SHORT.get(st[0], st[0]), "key": st[1], "resting": int(_rest_of(st)[0]), "why": _rest_of(st)[1]}
+            "steps": [{"name": voice_name(st[0]), "key": st[1], "resting": int(_rest_of(st)[0]), "why": _rest_of(st)[1]}
                       for st in _open_steps()],
             "paidMinutes": round(secs / 60.0, 1), "checkMinutes": round(_usage_read().get("paidcheck:" + month(), 0) / 60.0, 1), "why2": _gemini["rest"].get(("*", 2), (0, ""))[1] if gemini_key2() and _rest_of(("*", 2))[0] else ""}
 
@@ -678,6 +749,7 @@ def _ask_gemini(text, lang, speaker, step=GEMINI_STEPS[0]):
     model, which = step
     body = _gemini_body(text, lang, speaker, model)
     for attempt in range(4):
+        voice = gemini_voice(model, lang, speaker)
         with GEMINI_SLOTS:
             status, reply = _gemini_post(GEMINI_ENDPOINT % model, body, _key_of(step), GEMINI_TIMEOUT if isinstance(text, str) else GROUP_TIMEOUT)
         if status == 200:
@@ -697,6 +769,10 @@ def _ask_gemini(text, lang, speaker, step=GEMINI_STEPS[0]):
         msg = (info.get("error") or {}).get("message") or "HTTP %s" % status
         if _credit_out(status, msg):
             _rest_no_credit(which)
+        elif status == 400 and lang == "hg" and voice != speaker and "API key" not in msg and "API_KEY" not in reply:
+            _gemini["unfit"].add((voice, lang))       # an English library voice that will not read Hindi
+            body = _gemini_body(text, lang, speaker, model)
+            continue
         elif status == 429:
             wait = _retry_seconds(info)
             if which == 1 and _per_day(info) and "FreeTier" not in json.dumps(info) and "free_tier" not in msg:
@@ -714,6 +790,8 @@ def _ask_gemini(text, lang, speaker, step=GEMINI_STEPS[0]):
             _gemini_rest(step, 600, "Google’s expressive voice is busy")
         elif status in (401, 403) or "API key" in msg or "API_KEY" in json.dumps(info):
             _gemini_rest(("*", which), 6 * 3600, "the key saved for Gemini is your Google key, not a Gemini key" if wrong_box(_key_of(step), status, msg) else "Google refused the Gemini key (%s)" % msg[:120])
+        elif status == 400 and model not in {m for m, _ in GEMINI_KNOWN}:      # a newer model that is asked in another way
+            _gemini_rest(step, 24 * 3600, "the newer voice needs an update of this app")
         elif status == 404:                           # the model has been retired or renamed
             _gemini_rest(step, 24 * 3600, "a Gemini voice model is no longer offered")
         raise GeminiPass(msg)
@@ -1149,7 +1227,7 @@ def _by_sentence(wording, lang, speaker, doc):
             pcm = gemini_clip(part, lang, speaker, doc, "must")
             own += 1
         except GeminiPass:
-            pcm = trim(pcm_from_wav(assemble([("clip", "markup", director.pause_marks(part), lang, "cloud")], speaker)))
+            pcm = trim(pcm_from_wav(assemble([("clip", "markup", director.pause_marks(part), _plain_lang(part, lang), "cloud")], speaker)))
         out.append(pcm)
     if not own:
         raise GeminiPass("misread")
@@ -1544,6 +1622,16 @@ def needs_translation(piece, privacy):
     return translatable(piece) and brain.tr_needed(brain.tr_template(piece, privacy)[0])
 
 
+def indian(words, lang):
+    """English words in a Hindi line, spelt as an Indian says them: for the voice, never for the page (hinglish.py)."""
+    return hinglish.spell(words) if lang == "hi" else words
+
+
+def _plain_lang(words, lang):
+    """The language of a line of Hinglish, for everything but the Gemini voice: Hindi, or English when no Hindi is in it."""
+    return lang if lang != "hg" else "hi" if re.search("[\u0900-\u097F]", words) else "en"
+
+
 def reading_plan(text, privacy, use_brain=False, translate=None, voice_texts=None):
     """privacy: 'private' (on-Mac voice), 'masked' (wording to cloud, names and
     numbers built here), 'cloud' (everything to the cloud voice).
@@ -1599,16 +1687,16 @@ def reading_plan(text, privacy, use_brain=False, translate=None, voice_texts=Non
                                    if privacy == "cloud" and not foreign and words and lang in GEMINI_LANGS else None)
             continue
         if voice_texts is not None:
-            voice_texts.append((director.spoken(parts, keep_quotes=True), lang, end_gap)
+            voice_texts.append((indian(director.spoken(parts, keep_quotes=True), lang), lang, end_gap)
                                if privacy == "cloud" and not foreign else None)
         if privacy == "private":
             plan.append(("clip", "text", director.spoken(parts), lang, "local"))
         elif privacy == "cloud":
-            plan.append(("clip", "markup", director.pause_marks(director.spoken(parts)), lang, "cloud"))
+            plan.append(("clip", "markup", director.pause_marks(indian(director.spoken(parts), lang)), lang, "cloud"))
         else:
             for p in director.collapse_for_masking(parts):
                 if p["t"] == "text":
-                    wording = director.tidy(director.polish(p["s"])).lstrip(",;:. ")
+                    wording = indian(director.tidy(director.polish(p["s"])).lstrip(",;:. "), lang)
                     if re.fullmatch(r"(?:\s*\[pause[^\]]*\]\s*)+", wording):
                         plan.append(("gap", 450))
                     elif re.search(r"\w", wording):
@@ -1694,6 +1782,8 @@ def _wording(text, privacy, use_brain, translate, announce):
     if not re.search(r"\w", wording):
         return plan, None
     check = "must" if has_figures(text if isinstance(text, str) else " ".join(text)) else "may" if translate else None
+    if translate == "hinglish":                         # one voice for the mixed lines and the wholly English ones
+        return plan, (listen.as_words(wording, _plain_lang(wording, "hg")), "hg", check)
     return plan, (listen.as_words(wording, lang), lang, check)
 
 
